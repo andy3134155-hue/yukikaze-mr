@@ -1,0 +1,477 @@
+<!DOCTYPE html>
+<html lang="zh-Hant">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>雪風控制模擬器 v1</title>
+<style>
+  * { box-sizing: border-box; }
+  html, body { margin:0; height:100%; overflow:hidden; background:#10151c;
+    font-family:"Noto Sans TC","PingFang TC","Microsoft JhengHei",sans-serif; color:#eef3f8; }
+  #cam { position:fixed; inset:0; width:100%; height:100%; object-fit:cover;
+    transform:scaleX(-1); background:#10151c; }
+  #scene, #landmarks { position:fixed; inset:0; width:100%; height:100%; }
+  #scene { pointer-events:none; }
+  #landmarks { pointer-events:none; }
+  .panel { position:fixed; background:rgba(10,16,24,.72); border:1px solid rgba(255,255,255,.18);
+    border-radius:12px; padding:10px 14px; backdrop-filter:blur(6px); z-index:5; }
+  #title { top:14px; left:14px; font-size:20px; font-weight:700; letter-spacing:.04em; }
+  #title small { display:block; font-size:12px; font-weight:400; color:#a9c8e2; margin-top:2px; }
+  #controls { top:14px; right:14px; display:flex; gap:8px; flex-wrap:wrap; justify-content:flex-end; max-width:70vw; }
+  button { font:inherit; font-size:15px; padding:8px 14px; border-radius:9px; cursor:pointer;
+    border:1px solid rgba(255,255,255,.35); background:rgba(30,44,60,.9); color:#eef3f8; }
+  button:hover { background:rgba(52,76,102,.95); }
+  button.active { background:#2f6fb2; border-color:#9fd0ff; }
+  #fireBtn { background:#8c3a22; border-color:#ffb08a; }
+  #help { left:14px; bottom:52px; font-size:13.5px; line-height:1.65; max-width:340px; }
+  #help b { color:#ffd9a0; }
+  #diag { left:0; right:0; bottom:0; border-radius:0; border-left:0; border-right:0; border-bottom:0;
+    font-size:14px; text-align:center; padding:8px 10px; font-variant-numeric:tabular-nums; }
+  #err { top:76px; left:50%; transform:translateX(-50%); max-width:min(640px,92vw);
+    background:rgba(90,26,18,.88); border-color:#ff9a7a; font-size:15px; line-height:1.6; display:none; z-index:9; }
+  #status { top:76px; left:14px; font-size:13.5px; color:#cfe0ea; }
+  @media (max-width:760px){ #help{display:none;} #title{font-size:16px;} }
+</style>
+<script type="importmap">
+{ "imports": { "three": "https://cdn.jsdelivr.net/npm/three@0.160.0/build/three.module.js" } }
+</script>
+</head>
+<body>
+<video id="cam" autoplay playsinline muted></video>
+<canvas id="scene"></canvas>
+<canvas id="landmarks"></canvas>
+
+<div class="panel" id="title">雪風控制模擬器 v1
+  <small>1940 就役初期・雙手控制定義測試（電腦視訊版）</small>
+</div>
+<div class="panel" id="status">正在啟動視訊與手部追蹤…</div>
+<div class="panel" id="err"></div>
+
+<div class="panel" id="controls">
+  <button id="modeLift" class="active">上下拖：升降</button>
+  <button id="modePitch">上下拖：俯仰</button>
+  <button id="fireBtn">開砲</button>
+  <button id="resetBtn">重設視角</button>
+  <button id="camBtn">開啟視訊</button>
+</div>
+
+<div class="panel" id="help">
+  <b>單手捏合</b>（拇指＋食指）左右拖＝轉向，上下拖＝升降／俯仰<br>
+  <b>雙手都捏合</b>：拉開靠近＝縮放、一起移動＝平面搬移、轉動兩手連線＝轉向<br>
+  <b>沒捏合</b>時手快速往鏡頭推、或快速往下揮＝開砲<br>
+  沒視訊時用滑鼠：拖曳＝單手；拖曳中按住 <b>Shift</b>（或右鍵拖曳）＝第二隻手
+</div>
+
+<div class="panel" id="diag">手部追蹤：—</div>
+
+<script type="module">
+import * as THREE from 'three';
+import { FilesetResolver, HandLandmarker } from
+  'https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@0.10.14/vision_bundle.mjs';
+
+/* ============ 狀態（控制定義 v1） ============ */
+const DEF = { yaw:-0.5, pitch:0, lift:0, scale:1, x:0, z:0 };
+const target = { ...DEF };
+const cur    = { ...DEF };
+let verticalMode = 'lift';
+const clamp = (v,a,b)=>Math.max(a,Math.min(b,v));
+const DEAD = 0.0016;
+const dead = v => Math.abs(v) < DEAD ? 0 : v;
+
+/* ============ Three.js 場景 ============ */
+const canvas = document.getElementById('scene');
+const renderer = new THREE.WebGLRenderer({ canvas, alpha:true, antialias:true });
+renderer.setPixelRatio(Math.min(devicePixelRatio, 2));
+const scene = new THREE.Scene();
+const camera = new THREE.PerspectiveCamera(42, 1, 0.1, 100);
+camera.position.set(0, 2.6, 8.6);
+camera.lookAt(0, 0.55, 0);
+scene.add(new THREE.HemisphereLight(0xeaf6ff, 0x3a4a55, 1.15));
+const sun = new THREE.DirectionalLight(0xffe2a0, 2.0);
+sun.position.set(4, 7, 5); scene.add(sun);
+const fill = new THREE.DirectionalLight(0xa9c8e2, 0.55);
+fill.position.set(-5, 3, -4); scene.add(fill);
+
+const M = {
+  hull:  new THREE.MeshStandardMaterial({ color:0x9aa5b1, roughness:.65, metalness:.25 }),
+  deck:  new THREE.MeshStandardMaterial({ color:0xb6babf, roughness:.8,  metalness:.1 }),
+  dark:  new THREE.MeshStandardMaterial({ color:0x4c565f, roughness:.7,  metalness:.3 }),
+  red:   new THREE.MeshStandardMaterial({ color:0xa03024, roughness:.75, metalness:.1 }),
+  sea:   new THREE.MeshStandardMaterial({ color:0x1d5f7a, roughness:.35, metalness:.05 }),
+  sea2:  new THREE.MeshStandardMaterial({ color:0x2a7fa3, roughness:.4,  metalness:.05 }),
+  wood:  new THREE.MeshStandardMaterial({ color:0x6e4f2a, roughness:.85 }),
+  black: new THREE.MeshStandardMaterial({ color:0x22262b, roughness:.8 }),
+};
+const box = (w,h,d,mat,x=0,y=0,z=0)=>{
+  const m = new THREE.Mesh(new THREE.BoxGeometry(w,h,d), mat);
+  m.position.set(x,y,z); return m;
+};
+const cyl = (r1,r2,h,mat,x=0,y=0,z=0,seg=20)=>{
+  const m = new THREE.Mesh(new THREE.CylinderGeometry(r1,r2,h,seg), mat);
+  m.position.set(x,y,z); return m;
+};
+
+/* ---- 海面底座（不跟船升降） ---- */
+const root = new THREE.Group(); scene.add(root);
+const seaBase = new THREE.Group(); root.add(seaBase);
+seaBase.add(box(5.6, .22, 1.9, M.wood, 0, -.34, 0));
+seaBase.add(box(5.35, .2, 1.68, M.sea, 0, -.18, 0));
+for (let i=0;i<26;i++){
+  const w = new THREE.Mesh(new THREE.SphereGeometry(.09+Math.random()*.1, 10, 6),
+              Math.random()<.5 ? M.sea2 : M.sea);
+  w.scale.y = .35;
+  w.position.set(-2.5+Math.random()*5, -.07, (Math.random()<.5?-1:1)*(.45+Math.random()*.3));
+  seaBase.add(w);
+}
+
+/* ---- 船體（沿 X 軸，船頭 +X） ---- */
+const ship = new THREE.Group(); root.add(ship);
+const L = 4.9, B = .52;
+ship.add(box(L*.78, .34, B, M.hull, -.25, .05, 0));
+const bow = cyl(.001, B*.72, L*.24, M.hull, L*.36, .05, 0, 4);
+bow.rotation.z = -Math.PI/2; bow.rotation.y = Math.PI/4; bow.scale.set(1,1,.62); ship.add(bow);
+const stern = cyl(B*.5, B*.5, .34, M.hull, -L*.44, .05, 0); stern.scale.x = 1.5; ship.add(stern);
+ship.add(box(L*.8, .2, B*.82, M.red, -.22, -.2, 0));
+const bowRed = cyl(.001, B*.55, L*.22, M.red, L*.35, -.2, 0, 4);
+bowRed.rotation.z = -Math.PI/2; bowRed.rotation.y = Math.PI/4; bowRed.scale.set(1,1,.6); ship.add(bowRed);
+ship.add(box(L*.9, .05, B*.94, M.deck, -.05, .245, 0));
+ship.add(box(L*.9, .09, .03, M.hull, -.05, .3,  B*.47));
+ship.add(box(L*.9, .09, .03, M.hull, -.05, .3, -B*.47));
+
+/* 艦橋與上層建築 */
+ship.add(box(.85, .3, .42, M.hull, .72, .42, 0));
+ship.add(box(.6, .3, .4, M.hull, .78, .7, 0));
+ship.add(box(.42, .26, .44, M.hull, .82, .97, 0));
+ship.add(box(.44, .07, .46, M.black, .82, 1.02, 0));
+ship.add(box(.5, .22, .36, M.hull, -.55, .38, 0));
+/* 桅杆 */
+const mast = (x,h)=>{ const g=new THREE.Group();
+  g.add(cyl(.016,.026,h,M.dark,0,h/2,0,8));
+  const yard = cyl(.01,.01,.52,M.dark,0,h*.78,0,6); yard.rotation.x = Math.PI/2; g.add(yard);
+  const yard2 = cyl(.008,.008,.36,M.dark,0,h*.55,0,6); yard2.rotation.x = Math.PI/2; g.add(yard2);
+  g.position.set(x,.27,0); return g; };
+ship.add(mast(1.05, 1.55)); ship.add(mast(-1.15, 1.25));
+/* 煙囪 ×2 */
+for (const fx of [.18,-.38]){
+  ship.add(cyl(.13,.15,.62,M.hull,fx,.72,0));
+  ship.add(cyl(.135,.135,.12,M.black,fx,1.0,0));
+}
+/* 魚雷管：四連裝 ×2 */
+for (const tx of [-.08,-.72]){
+  const g = new THREE.Group();
+  g.add(cyl(.16,.18,.14,M.dark,0,.07,0));
+  for (let i=0;i<4;i++){
+    const t = cyl(.045,.045,.78,M.dark,.1,.2,-.135+i*.09,10);
+    t.rotation.z = Math.PI/2 - .06; g.add(t);
+  }
+  g.position.set(tx,.27,0); ship.add(g);
+}
+/* 25mm 機槍座 */
+for (const [ax,az] of [[.45,.3],[.45,-.3],[-1.0,.28],[-1.0,-.28]]){
+  ship.add(cyl(.07,.09,.12,M.dark,ax,.33,az,10));
+  const b = cyl(.012,.012,.3,M.black,ax+.1,.45,az,6); b.rotation.z = -1.0; ship.add(b);
+}
+/* 主炮塔：12.7cm 連裝 ×3（前 1、後 2 背負式） */
+const turrets = [];
+function turret(x, y, face){
+  const g = new THREE.Group();
+  g.add(cyl(.21,.24,.13,M.hull,0,.06,0));
+  g.add(box(.42,.24,.36,M.hull,0,.24,0));
+  const barrels = new THREE.Group();
+  for (const bz of [-.085,.085]){
+    const b = cyl(.026,.034,.72,M.dark,face*.5,.3,bz,10);
+    b.rotation.z = face>0 ? Math.PI/2-.1 : -Math.PI/2+.1;
+    barrels.add(b);
+  }
+  g.add(barrels);
+  g.position.set(x,y,0);
+  g.userData = { face, barrels, recoil:0, muzzle:new THREE.Vector3(face*.88,.34,0) };
+  ship.add(g); turrets.push(g); return g;
+}
+turret( 1.72, .27,  1);
+turret(-1.62, .27, -1);
+turret(-1.98, .52, -1);
+/* 螺旋槳與舵（升起時看得到） */
+for (const pz of [-.16,.16]){
+  const shaft = cyl(.02,.02,.5,M.dark,-2.25,-.28,pz,8); shaft.rotation.z = Math.PI/2.25; ship.add(shaft);
+  const prop = new THREE.Group();
+  for (let i=0;i<3;i++){ const bl = box(.02,.3,.09,M.dark,0,.12,0);
+    const holder = new THREE.Group(); holder.add(bl); holder.rotation.x = i*Math.PI*2/3; prop.add(holder); }
+  prop.position.set(-2.48,-.36,pz); ship.add(prop);
+}
+ship.add(box(.3,.42,.04,M.red,-2.42,-.3,0));
+
+/* ============ 開砲動畫 ============ */
+const smokeTex = (()=>{ const c=document.createElement('canvas'); c.width=c.height=64;
+  const g=c.getContext('2d'), gr=g.createRadialGradient(32,32,2,32,32,30);
+  gr.addColorStop(0,'rgba(230,230,230,.85)'); gr.addColorStop(1,'rgba(200,200,200,0)');
+  g.fillStyle=gr; g.fillRect(0,0,64,64); return new THREE.CanvasTexture(c); })();
+const effects = [];
+let fireCooldownUntil = 0;
+function fire(){
+  const now = performance.now();
+  if (now < fireCooldownUntil) return;
+  fireCooldownUntil = now + 1500;
+  turrets.forEach((t,i)=> setTimeout(()=>fireTurret(t), i*140));
+}
+function fireTurret(t){
+  t.userData.recoil = 1;
+  const muzzle = t.localToWorld(t.userData.muzzle.clone());
+  const flash = new THREE.Mesh(new THREE.SphereGeometry(.3,12,8),
+    new THREE.MeshBasicMaterial({ color:0xffc94d, transparent:true, opacity:.95 }));
+  flash.position.copy(muzzle); scene.add(flash);
+  const light = new THREE.PointLight(0xffb45e, 30, 9); light.position.copy(muzzle); scene.add(light);
+  effects.push({ obj:flash, t:0, life:.13, kind:'flash' });
+  effects.push({ obj:light, t:0, life:.13, kind:'light' });
+  const dir = new THREE.Vector3(t.userData.face, .18, 0)
+    .applyAxisAngle(new THREE.Vector3(0,1,0), cur.yaw).normalize();
+  for (let i=0;i<9;i++){
+    const s = new THREE.Sprite(new THREE.SpriteMaterial({
+      map:smokeTex, transparent:true, opacity:.75, depthWrite:false }));
+    s.position.copy(muzzle).addScaledVector(dir, .15*i);
+    s.scale.setScalar(.22 + i*.07);
+    scene.add(s);
+    effects.push({ obj:s, t:0, life:1.5+Math.random()*.6, kind:'smoke',
+      vel:dir.clone().multiplyScalar(.55).add(new THREE.Vector3(0,.35+Math.random()*.2,(Math.random()-.5)*.2)) });
+  }
+  const shell = new THREE.Mesh(new THREE.SphereGeometry(.035,8,6),
+    new THREE.MeshBasicMaterial({ color:0xffe2a0 }));
+  shell.position.copy(muzzle); scene.add(shell);
+  effects.push({ obj:shell, t:0, life:1.1, kind:'shell', vel:dir.clone().multiplyScalar(7) });
+}
+function updateEffects(dt){
+  for (let i=effects.length-1;i>=0;i--){
+    const e = effects[i]; e.t += dt;
+    const k = e.t / e.life;
+    if (k >= 1){ scene.remove(e.obj); effects.splice(i,1); continue; }
+    if (e.kind==='flash'){ e.obj.material.opacity = .95*(1-k); e.obj.scale.setScalar(1+k*1.6); }
+    if (e.kind==='light'){ e.obj.intensity = 30*(1-k); }
+    if (e.kind==='smoke'){ e.obj.position.addScaledVector(e.vel, dt);
+      e.obj.material.opacity = .75*(1-k); e.obj.scale.multiplyScalar(1+dt*.7); }
+    if (e.kind==='shell'){ e.vel.y -= 3.2*dt; e.obj.position.addScaledVector(e.vel, dt); }
+  }
+  for (const t of turrets){
+    t.userData.recoil = Math.max(0, t.userData.recoil - dt*3.2);
+    t.userData.barrels.position.x = -t.userData.face * .13 * t.userData.recoil;
+  }
+}
+
+/* ============ 手勢輸入抽象 ============ */
+const hands = new Map();
+const mouseHands = new Map();
+let prevPinch = [];
+const waveTrack = new Map();
+
+function applyGestures(pointers){
+  const pinching = pointers.filter(p=>p.pinch);
+  const snap = pinching.map(p=>({ id:p.id, x:p.x, y:p.y }));
+  const prevById = new Map(prevPinch.map(p=>[p.id,p]));
+
+  if (pinching.length===1 && prevPinch.length===1 && prevById.has(pinching[0].id)){
+    const p = pinching[0], q = prevById.get(p.id);
+    const dx = dead(p.x-q.x), dy = dead(p.y-q.y);
+    target.yaw -= dx * 3.2;
+    if (verticalMode==='lift')
+      target.lift = clamp(target.lift - dy*1.5, 0, .95);
+    else
+      target.pitch = clamp(target.pitch - dy*1.1, -.436, .436);
+  } else if (pinching.length===2 && prevPinch.length===2 &&
+             pinching.every(p=>prevById.has(p.id))){
+    const [a,b] = pinching, pa = prevById.get(a.id), pb = prevById.get(b.id);
+    const d0 = Math.hypot(pa.x-pb.x, pa.y-pb.y), d1 = Math.hypot(a.x-b.x, a.y-b.y);
+    if (d0 > .02) target.scale = clamp(target.scale * (d1/d0), .45, 2.3);
+    const mx = dead((a.x+b.x-pa.x-pb.x)/2), my = dead((a.y+b.y-pa.y-pb.y)/2);
+    target.x = clamp(target.x + mx*4.2, -1.7, 1.7);
+    target.z = clamp(target.z + my*4.2, -1.5, 1.5);
+    let da = Math.atan2(b.y-a.y, b.x-a.x) - Math.atan2(pb.y-pa.y, pb.x-pa.x);
+    while (da >  Math.PI) da -= Math.PI*2;
+    while (da < -Math.PI) da += Math.PI*2;
+    if (Math.abs(da) > .002) target.yaw -= da;
+  }
+  prevPinch = snap;
+
+  const now = performance.now();
+  for (const p of pointers){
+    if (p.pinch || p.handSize == null){ waveTrack.delete(p.id); continue; }
+    const hist = waveTrack.get(p.id) || [];
+    hist.push({ t:now, size:p.handSize, y:p.y });
+    while (hist.length && now-hist[0].t > 320) hist.shift();
+    waveTrack.set(p.id, hist);
+    if (hist.length > 3){
+      const first = hist[0], dt = (now-first.t)/1000;
+      const grew = p.handSize / Math.max(first.size,.001);
+      const vy = (p.y-first.y)/Math.max(dt,.001);
+      if (grew > 1.38 || vy > 2.0) fire();
+    }
+  }
+}
+
+/* ============ 滑鼠模擬 ============ */
+let mouseDown = null;
+addEventListener('contextmenu', e=>e.preventDefault());
+addEventListener('pointerdown', e=>{
+  if (e.target.closest('button')) return;
+  mouseDown = { right:e.button===2, anchor:null };
+  updateMouse(e);
+});
+addEventListener('pointermove', e=>{ if (mouseDown) updateMouse(e); });
+addEventListener('pointerup', ()=>{ mouseDown=null; mouseHands.clear(); });
+function updateMouse(e){
+  const x = e.clientX/innerWidth, y = e.clientY/innerHeight;
+  if (mouseDown.right){
+    if (!mouseHands.has('mouse1'))
+      mouseHands.set('mouse1',{ id:'mouse1', x, y, pinch:true, handSize:null });
+    mouseHands.set('mouse2',{ id:'mouse2', x, y, pinch:true, handSize:null });
+    return;
+  }
+  if (e.shiftKey){
+    if (!mouseDown.anchor){
+      const m1 = mouseHands.get('mouse1');
+      mouseDown.anchor = m1 ? { x:m1.x, y:m1.y } : { x, y };
+    }
+    mouseHands.set('mouse1',{ id:'mouse1', x:mouseDown.anchor.x, y:mouseDown.anchor.y, pinch:true, handSize:null });
+    mouseHands.set('mouse2',{ id:'mouse2', x, y, pinch:true, handSize:null });
+  } else {
+    mouseDown.anchor = null; mouseHands.delete('mouse2');
+    mouseHands.set('mouse1',{ id:'mouse1', x, y, pinch:true, handSize:null });
+  }
+}
+
+/* ============ UI ============ */
+const $ = id => document.getElementById(id);
+function setMode(m){
+  verticalMode = m;
+  $('modeLift').classList.toggle('active', m==='lift');
+  $('modePitch').classList.toggle('active', m==='pitch');
+  if (m==='lift') target.pitch = 0; else target.lift = Math.max(target.lift, .25);
+}
+$('modeLift').onclick = ()=>setMode('lift');
+$('modePitch').onclick = ()=>setMode('pitch');
+$('fireBtn').onclick = fire;
+$('resetBtn').onclick = ()=>Object.assign(target, DEF);
+function showErr(msg){ const e=$('err'); e.textContent=msg; e.style.display='block'; }
+function setStatus(msg){ $('status').textContent = msg; }
+
+/* ============ 視訊 + MediaPipe ============ */
+const video = $('cam');
+let landmarker = null, camOn = false, lastVideoTime = -1;
+const lmCanvas = $('landmarks'), lmCtx = lmCanvas.getContext('2d');
+const CONNECTIONS = [[0,1],[1,2],[2,3],[3,4],[0,5],[5,6],[6,7],[7,8],[5,9],[9,10],[10,11],[11,12],
+  [9,13],[13,14],[14,15],[15,16],[13,17],[17,18],[18,19],[19,20],[0,17]];
+const pinchState = new Map();
+
+async function startCamera(){
+  $('err').style.display = 'none';
+  try{
+    const stream = await navigator.mediaDevices.getUserMedia({
+      video:{ width:{ideal:1280}, height:{ideal:720}, facingMode:'user' }, audio:false });
+    video.srcObject = stream; await video.play(); camOn = true;
+  }catch(err){
+    showErr('視訊開啟失敗（' + err.name + '）。請確認瀏覽器已允許攝影機權限、沒有其他程式占用。' +
+            '你也可以先用滑鼠拖曳測試控制。');
+    setStatus('視訊未開啟 — 滑鼠模式');
+    return;
+  }
+  if (!landmarker){
+    setStatus('視訊已開啟，正在載入手部追蹤模型…');
+    try{
+      const fileset = await FilesetResolver.forVisionTasks(
+        'https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@0.10.14/wasm');
+      const opts = delegate => ({
+        baseOptions:{ delegate,
+          modelAssetPath:'https://storage.googleapis.com/mediapipe-models/hand_landmarker/hand_landmarker/float16/1/hand_landmarker.task' },
+        runningMode:'VIDEO', numHands:2,
+        minHandDetectionConfidence:.5, minHandPresenceConfidence:.5, minTrackingConfidence:.5 });
+      try{ landmarker = await HandLandmarker.createFromOptions(fileset, opts('GPU')); }
+      catch(_){ landmarker = await HandLandmarker.createFromOptions(fileset, opts('CPU')); }
+    }catch(err){
+      showErr('手部追蹤模型載入失敗：' + err.message + '。請檢查網路後重新整理，或先用滑鼠測試。');
+      setStatus('模型載入失敗 — 滑鼠模式');
+      return;
+    }
+  }
+  setStatus('手部追蹤運作中 — 把手舉到鏡頭前試試捏合');
+}
+$('camBtn').onclick = startCamera;
+
+function detectHands(){
+  hands.clear();
+  if (!landmarker || !camOn || video.readyState < 2) return;
+  if (video.currentTime === lastVideoTime) return;
+  lastVideoTime = video.currentTime;
+  let res;
+  try{ res = landmarker.detectForVideo(video, performance.now()); }
+  catch(_){ return; }
+  lmCtx.clearRect(0,0,lmCanvas.width,lmCanvas.height);
+  (res.landmarks||[]).forEach((lm,i)=>{
+    const label = res.handedness?.[i]?.[0]?.categoryName || ('手'+(i+1));
+    const id = label === 'Left' ? 'L' : label === 'Right' ? 'R' : 'H'+i;
+    const disp = p => ({ x:1-p.x, y:p.y });
+    const thumb = disp(lm[4]), index = disp(lm[8]), wrist = disp(lm[0]), mid = disp(lm[9]);
+    const handSize = Math.hypot(wrist.x-mid.x, wrist.y-mid.y);
+    const ratio = Math.hypot(thumb.x-index.x, thumb.y-index.y) / Math.max(handSize,.001);
+    let pinch = pinchState.get(id) || false;
+    if (!pinch && ratio < .35) pinch = true;
+    if ( pinch && ratio > .52) pinch = false;
+    pinchState.set(id, pinch);
+    hands.set(id, { id, x:(thumb.x+index.x)/2, y:(thumb.y+index.y)/2, pinch, handSize });
+    lmCtx.strokeStyle = pinch ? 'rgba(255,180,80,.95)' : 'rgba(140,220,255,.8)';
+    lmCtx.lineWidth = 2.5; lmCtx.beginPath();
+    for (const [a,b] of CONNECTIONS){
+      const pa = disp(lm[a]), pb = disp(lm[b]);
+      lmCtx.moveTo(pa.x*lmCanvas.width, pa.y*lmCanvas.height);
+      lmCtx.lineTo(pb.x*lmCanvas.width, pb.y*lmCanvas.height);
+    }
+    lmCtx.stroke();
+    lmCtx.fillStyle = pinch ? '#ffb450' : '#bfe9ff';
+    for (const p of lm){ const d = disp(p);
+      lmCtx.beginPath(); lmCtx.arc(d.x*lmCanvas.width, d.y*lmCanvas.height, 4, 0, 7); lmCtx.fill(); }
+    lmCtx.font = 'bold 20px sans-serif';
+    lmCtx.fillText((id==='L'?'左手':id==='R'?'右手':id) + (pinch?' 捏合中':''),
+      wrist.x*lmCanvas.width-24, wrist.y*lmCanvas.height+34);
+  });
+}
+
+/* ============ 主迴圈 ============ */
+function resize(){
+  renderer.setSize(innerWidth, innerHeight);
+  camera.aspect = innerWidth/innerHeight; camera.updateProjectionMatrix();
+  lmCanvas.width = innerWidth; lmCanvas.height = innerHeight;
+}
+addEventListener('resize', resize); resize();
+
+const diag = $('diag');
+let prevT = performance.now(), diagT = 0;
+function loop(now){
+  requestAnimationFrame(loop);
+  const dt = Math.min((now-prevT)/1000, .05); prevT = now;
+  detectHands();
+  const pointers = [...hands.values(), ...mouseHands.values()];
+  applyGestures(pointers);
+
+  const k = 1 - Math.pow(.0001, dt);
+  for (const key of Object.keys(cur)) cur[key] += (target[key]-cur[key]) * Math.min(k*1.6,1);
+  root.rotation.y = cur.yaw;
+  root.position.set(cur.x, 0, cur.z);
+  root.scale.setScalar(cur.scale);
+  ship.position.y = cur.lift;
+  ship.rotation.z = cur.pitch;
+  updateEffects(dt);
+  renderer.render(scene, camera);
+
+  if (now - diagT > 120){
+    diagT = now;
+    const st = id => { const h = hands.get(id);
+      return h ? (h.pinch ? '捏合中' : '張開') : '未追蹤'; };
+    diag.textContent =
+      '追蹤到 ' + hands.size + ' 隻手｜左手：' + st('L') + '｜右手：' + st('R') +
+      '｜轉向 ' + (cur.yaw*180/Math.PI).toFixed(0) + '°｜縮放 ' + cur.scale.toFixed(2) + '×' +
+      '｜升起 ' + cur.lift.toFixed(2) + '｜俯仰 ' + (cur.pitch*180/Math.PI).toFixed(0) + '°' +
+      '｜位置 X ' + cur.x.toFixed(2) + ' Z ' + cur.z.toFixed(2);
+  }
+}
+requestAnimationFrame(loop);
+startCamera();
+</script>
+</body>
+</html>
