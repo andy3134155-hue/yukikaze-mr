@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>雪風控制模擬器 v4.1</title>
+<title>雪風控制模擬器 v4.2</title>
 <style>
   * { box-sizing: border-box; }
   html, body { margin:0; height:100%; overflow:hidden; background:#10151c;
@@ -31,6 +31,12 @@
   #err { top:76px; left:50%; transform:translateX(-50%); max-width:min(640px,92vw);
     background:rgba(90,26,18,.88); border-color:#ff9a7a; font-size:15px; line-height:1.6; display:none; z-index:9; }
   #status { top:76px; left:14px; font-size:13.5px; color:#cfe0ea; }
+  #armHud { top:76px; left:50%; transform:translateX(-50%); min-width:280px; text-align:center;
+    font-size:17px; font-weight:700; display:none; z-index:8; }
+  #armHud .bar { height:10px; border-radius:5px; background:rgba(255,255,255,.18); margin-top:7px; overflow:hidden; }
+  #armHud .fill { height:100%; width:0%; background:#ffb450; border-radius:5px; transition:width .08s linear; }
+  #armHud.armed { background:rgba(120,40,16,.88); border-color:#ffb08a; }
+  #armHud.armed .fill { background:#ff7a3c; }
   @media (max-width:760px){ #help{display:none;} #title{font-size:16px;} }
 </style>
 <script type="importmap">
@@ -42,11 +48,12 @@
 <canvas id="scene"></canvas>
 <canvas id="landmarks"></canvas>
 
-<div class="panel" id="title">雪風控制模擬器 v4.1
+<div class="panel" id="title">雪風控制模擬器 v4.2
   <small>1940 就役初期・雙手控制定義測試（電腦視訊版）</small>
 </div>
 <div class="panel" id="status">正在啟動視訊與手部追蹤…</div>
 <div class="panel" id="err"></div>
+<div class="panel" id="armHud"><span id="armText"></span><div class="bar"><div class="fill" id="armFill"></div></div></div>
 
 <div class="panel" id="controls">
   <button id="modeLift" class="active">上下拖：升降</button>
@@ -62,7 +69,7 @@
 <div class="panel" id="help">
   <b>單手捏合</b>（拇指＋食指）左右拖＝轉向，上下拖＝升降／俯仰；<b>捏住往鏡頭推＝逆時針轉、往後拉＝順時針轉</b><br>
   <b>雙手都捏合</b>：拉開靠近＝縮放、一起移動＝平面搬移、轉動兩手連線＝轉向<br>
-  <b>揮手＝開砲</b>（沒捏合時快速往鏡頭推／往下揮）：<b>右手＝右舷</b>齊射、<b>左手＝左舷</b>齊射<br>
+  <b>舉手蓄勢開砲</b>：<b>右手舉高停住 2 秒</b>→右舷就緒，再<b>往前揮</b>＝右舷齊射；<b>左手</b>同理＝左舷。就緒後 3 秒內揮才有效，沒蓄勢揮手不會開砲<br>
   <b>比中指＝防空機槍</b>：中指伸直、其他手指收起，停住約 0.18 秒觸發；比中指時掌心朝向鏡頭、手離鏡頭約 40–60cm<br>
   <b>拍手＝切換海面／展示架</b>：雙手在胸前快速拍合（沒捏合時）；拍不到可按右上藍色按鈕<br>
   沒視訊時用滑鼠：拖曳＝單手；拖曳中按住 <b>Shift</b>（或右鍵拖曳）＝第二隻手
@@ -1511,8 +1518,9 @@ function fireTurret(t, side){
     const shell = new THREE.Mesh(new THREE.SphereGeometry(.035,8,6),
       new THREE.MeshBasicMaterial({ color:0xffe2a0 }));
     shell.position.copy(muzzle); scene.add(shell);
-    effects.push({ obj:shell, t:0, life:1.6, kind:'shell',
-      vel:dir.clone().multiplyScalar(5).add(new THREE.Vector3(0,1.5,0)) });
+    // 砲彈速度 1.5 倍（5→7.5），壓低仰角讓落點距離相近、彈道更平更快
+    const shellVel = dir.clone().multiplyScalar(7.5); shellVel.y = 1.55;
+    effects.push({ obj:shell, t:0, life:1.6, kind:'shell', vel:shellVel });
   }
   const muzzle = t.userData.muzzleObj.getWorldPosition(new THREE.Vector3());
   const light = new THREE.PointLight(0xffb45e, 55, 12); light.position.copy(muzzle); scene.add(light);
@@ -1550,23 +1558,59 @@ function spawnAAShot(now){
     .applyQuaternion(bg.getWorldQuaternion(new THREE.Quaternion())).normalize();
   dir.x += (Math.random()-.5)*.06; dir.y += (Math.random()-.5)*.06;
   dir.z += (Math.random()-.5)*.06; dir.normalize();
-  const flash = new THREE.Mesh(new THREE.SphereGeometry(.09,8,6),
-    new THREE.MeshBasicMaterial({ color:0xffd27a, transparent:true, opacity:.95 }));
-  flash.position.copy(muzzle); scene.add(flash);
-  effects.push({ obj:flash, t:0, life:.06, kind:'flash' });
-  const tracer = new THREE.Mesh(new THREE.SphereGeometry(.022,6,5),
-    new THREE.MeshBasicMaterial({ color:0xfff2b0 }));
-  tracer.scale.set(1,1,1); tracer.position.copy(muzzle); scene.add(tracer);
-  effects.push({ obj:tracer, t:0, life:.85, kind:'tracer', vel:dir.multiplyScalar(9.5) });
+  // 分層炮口焰：白熱核心 + additive 光暈 + 閃爍點光源
+  const flash = new THREE.Mesh(new THREE.SphereGeometry(.085,8,6),
+    new THREE.MeshBasicMaterial({ color:0xfff3c8, transparent:true, opacity:.98,
+      blending:THREE.AdditiveBlending, depthWrite:false }));
+  flash.position.copy(muzzle).addScaledVector(dir,.05); scene.add(flash);
+  effects.push({ obj:flash, t:0, life:.055, kind:'flash', baseOpacity:.98, grow:2.2 });
+  const glow = new THREE.Sprite(new THREE.SpriteMaterial({
+    map:flashTex, transparent:true, opacity:.85, depthWrite:false,
+    blending:THREE.AdditiveBlending }));
+  glow.position.copy(muzzle).addScaledVector(dir,.10);
+  glow.scale.setScalar(.42); scene.add(glow);
+  effects.push({ obj:glow, t:0, life:.09, kind:'flash', baseOpacity:.85, grow:1.8, baseScale:.42 });
+  const light = new THREE.PointLight(0xffc37a, 7+Math.random()*7, 3.2);
+  light.position.copy(muzzle); scene.add(light);
+  effects.push({ obj:light, t:0, life:.06, kind:'light', baseIntensity:light.intensity });
+  // 曳光彈：拉長膠囊 + 光暈，亮度/長度隨機變化，速度 1.5 倍（9.5→14.25）
+  const tLen = .34 + Math.random()*.30;
+  const tracer = new THREE.Mesh(new THREE.CapsuleGeometry(.016, tLen, 3, 6),
+    new THREE.MeshBasicMaterial({ color:new THREE.Color().setHSL(.09+Math.random()*.03, 1, .62+Math.random()*.22),
+      transparent:true, opacity:.96, blending:THREE.AdditiveBlending, depthWrite:false }));
+  tracer.quaternion.setFromUnitVectors(new THREE.Vector3(0,1,0), dir);
+  tracer.position.copy(muzzle); scene.add(tracer);
+  const tGlow = new THREE.Sprite(new THREE.SpriteMaterial({
+    map:flashTex, transparent:true, opacity:.55, depthWrite:false,
+    blending:THREE.AdditiveBlending }));
+  tGlow.scale.setScalar(.20); tGlow.position.copy(muzzle); scene.add(tGlow);
+  effects.push({ obj:tracer, t:0, life:.62, kind:'tracer', vel:dir.clone().multiplyScalar(14.25), glow:tGlow });
+  // 炮口煙霧絲
+  const wisp = new THREE.Sprite(new THREE.SpriteMaterial({
+    map:smokeTex, transparent:true, opacity:.34, depthWrite:false,
+    rotation:Math.random()*6.28 }));
+  wisp.position.copy(muzzle).addScaledVector(dir,.14);
+  wisp.scale.setScalar(.13); scene.add(wisp);
+  effects.push({ obj:wisp, t:0, life:.9+Math.random()*.5, kind:'smoke', baseOpacity:.34,
+    spin:(Math.random()-.5)*1.4,
+    vel:dir.clone().multiplyScalar(.55).add(new THREE.Vector3(0,.30,0)) });
+  // 拋殼：小黃銅彈殼往側下方彈出、旋轉墜落
+  const side = new THREE.Vector3(0,1,0).cross(dir).normalize();
+  const casing = new THREE.Mesh(new THREE.CylinderGeometry(.012,.012,.05,6),
+    new THREE.MeshBasicMaterial({ color:0xd8a84e }));
+  casing.position.copy(muzzle); scene.add(casing);
+  effects.push({ obj:casing, t:0, life:.75, kind:'casing',
+    spin:new THREE.Vector3(Math.random()*14-7, Math.random()*14-7, Math.random()*14-7),
+    vel:side.multiplyScalar(.9+Math.random()*.5).add(new THREE.Vector3(0,.8,0)) });
 }
 function updateEffects(dt){
   for (let i=effects.length-1;i>=0;i--){
     const e = effects[i]; e.t += dt;
     const k = e.t / e.life;
-    if (k >= 1){ scene.remove(e.obj); effects.splice(i,1); continue; }
+    if (k >= 1){ scene.remove(e.obj); if (e.glow) scene.remove(e.glow); effects.splice(i,1); continue; }
     if (e.kind==='flash'){ e.obj.material.opacity = (e.baseOpacity??.95)*(1-k);
-      const gs = 1+k*(e.grow??1.6); if (e.obj.isSprite) e.obj.scale.setScalar(1.15*gs); else e.obj.scale.setScalar(gs); }
-    if (e.kind==='light'){ e.obj.intensity = 55*(1-k); }
+      const gs = 1+k*(e.grow??1.6); if (e.obj.isSprite) e.obj.scale.setScalar((e.baseScale??1.15)*gs); else e.obj.scale.setScalar(gs); }
+    if (e.kind==='light'){ e.obj.intensity = (e.baseIntensity??55)*(1-k); }
     if (e.kind==='smoke'){ e.obj.position.addScaledVector(e.vel, dt);
       e.vel.multiplyScalar(1-dt*.35); e.vel.y += dt*.05;
       e.obj.material.opacity = (e.baseOpacity??.75)*(1-k);
@@ -1584,7 +1628,11 @@ function updateEffects(dt){
         }
         scene.remove(e.obj); effects.splice(i,1);
       } }
-    if (e.kind==='tracer'){ e.vel.y -= 1.2*dt; e.obj.position.addScaledVector(e.vel, dt); }
+    if (e.kind==='tracer'){ e.vel.y -= 1.2*dt; e.obj.position.addScaledVector(e.vel, dt);
+      e.obj.material.opacity = .96*(1-k*k);
+      if (e.glow){ e.glow.position.copy(e.obj.position); e.glow.material.opacity = .55*(1-k); } }
+    if (e.kind==='casing'){ e.vel.y -= 5.5*dt; e.obj.position.addScaledVector(e.vel, dt);
+      e.obj.rotation.x += e.spin.x*dt; e.obj.rotation.y += e.spin.y*dt; e.obj.rotation.z += e.spin.z*dt; }
   }
   const nowMs = performance.now();
   if (nowMs < aaBurstUntil && nowMs >= aaNextShot){
@@ -1607,6 +1655,55 @@ let prevPinch = [];
 const waveTrack = new Map();
 const mfHold = new Map();   // 中指手勢停留計時
 let pinchPushDiag = '—';    // 捏推轉向診斷
+/* 舉手蓄勢狀態機：舉高（掌心 cy < 0.35）連續 2.0 秒 → 就緒；
+   就緒後 3.0 秒內往前揮 → 開砲並解除；放下手重置蓄勢；逾時解除。 */
+// [arm-classifier-start]
+const ARM_RAISE_Y = 0.35, ARM_HOLD_MS = 2000, ARM_WINDOW_MS = 3000;
+function updateArm(st, raised, wave, now){
+  st = st || { phase:'idle', since:0, armedUntil:0 };
+  if (st.phase === 'armed'){
+    if (now > st.armedUntil)
+      return { state: raised ? { phase:'charging', since:now, armedUntil:0 }
+                              : { phase:'idle', since:0, armedUntil:0 }, fire:false };
+    if (wave) return { state:{ phase:'idle', since:0, armedUntil:0 }, fire:true };
+    return { state:st, fire:false };
+  }
+  if (!raised) return { state:{ phase:'idle', since:0, armedUntil:0 }, fire:false };
+  if (st.phase !== 'charging')
+    return { state:{ phase:'charging', since:now, armedUntil:0 }, fire:false };
+  if (now - st.since >= ARM_HOLD_MS)
+    return { state:{ phase:'armed', since:st.since, armedUntil:now + ARM_WINDOW_MS }, fire:false };
+  return { state:st, fire:false };
+}
+// [arm-classifier-end]
+const armState = { L:{ phase:'idle', since:0, armedUntil:0 },
+                   R:{ phase:'idle', since:0, armedUntil:0 } };
+function armText(id, now){
+  const st = armState[id], side = id==='L' ? '左' : '右', broad = id==='L' ? '左舷' : '右舷';
+  if (st.phase === 'charging')
+    return { text:side+'手蓄勢中…'+((now-st.since)/1000).toFixed(1)+'s / 2.0s',
+             frac:Math.min(1,(now-st.since)/ARM_HOLD_MS), armed:false };
+  if (st.phase === 'armed')
+    return { text:broad+'就緒，往前揮開炮！（'+Math.max(0,(st.armedUntil-now)/1000).toFixed(1)+'s）',
+             frac:Math.max(0,(st.armedUntil-now)/ARM_WINDOW_MS), armed:true };
+  return null;
+}
+function updateArmHud(now){
+  const hud = document.getElementById('armHud');
+  const infos = ['R','L'].map(id=>armText(id, now)).filter(Boolean);
+  if (!infos.length){ hud.style.display = 'none'; return; }
+  const main = infos.find(i=>i.armed) || infos[0];
+  hud.style.display = 'block';
+  hud.classList.toggle('armed', !!main.armed);
+  document.getElementById('armText').textContent = infos.map(i=>i.text).join('｜');
+  document.getElementById('armFill').style.width = (main.frac*100).toFixed(0) + '%';
+}
+function armDiag(now){
+  const f = id => { const st = armState[id];
+    return st.phase==='charging' ? '蓄勢'+((now-st.since)/1000).toFixed(1)+'s'
+         : st.phase==='armed' ? '就緒' : '—'; };
+  return '蓄勢 L:' + f('L') + ' R:' + f('R');
+}
 
 function applyGestures(pointers){
   const pinching = pointers.filter(p=>p.pinch);
@@ -1673,19 +1770,28 @@ function applyGestures(pointers){
       clapDiag = '拍手觸發！';
     }
   } else { clapHist = []; clapDiag = '需雙手'; }
-  for (const p of pointers){
-    if (p.pinch || p.handSize == null){ waveTrack.delete(p.id); continue; }
-    const hist = waveTrack.get(p.id) || [];
-    hist.push({ t:now, size:p.handSize, y:p.y });
-    while (hist.length && now-hist[0].t > 320) hist.shift();
-    waveTrack.set(p.id, hist);
-    if (hist.length > 3){
-      const first = hist[0], dt = (now-first.t)/1000;
-      const grew = p.handSize / Math.max(first.size,.001);
-      const vy = (p.y-first.y)/Math.max(dt,.001);
-      if (grew > 1.38 || vy > 2.0) fire(p.id === 'L' ? -1 : 1);
-    }
+  // 舉手蓄勢開砲：舉高停 2 秒就緒，3 秒內往前揮才開砲（沒蓄勢揮手不開砲）
+  for (const id of ['L','R']){
+    const p = pointers.find(q=>q.id===id);
+    let wave = false;
+    if (p && !p.pinch && p.handSize != null){
+      const hist = waveTrack.get(id) || [];
+      hist.push({ t:now, size:p.handSize, y:p.y });
+      while (hist.length && now-hist[0].t > 320) hist.shift();
+      waveTrack.set(id, hist);
+      if (hist.length > 3){
+        const first = hist[0], dt = (now-first.t)/1000;
+        const grew = p.handSize / Math.max(first.size,.001);
+        const vy = (p.y-first.y)/Math.max(dt,.001);
+        wave = grew > 1.38 || vy > 2.0;
+      }
+    } else waveTrack.delete(id);
+    const raised = !!(p && !p.pinch && p.cy != null && p.cy < ARM_RAISE_Y);
+    const res = updateArm(armState[id], raised, wave, now);
+    armState[id] = res.state;
+    if (res.fire){ fire(id === 'L' ? -1 : 1); waveTrack.delete(id); }
   }
+  updateArmHud(now);
 }
 
 /* ============ 滑鼠模擬 ============ */
@@ -1919,6 +2025,7 @@ function loop(now){
       ' R:' + (hands.has('R') ? (mfState.get('R')?'是':'否') : '—') +
       '｜模式：' + (seaMode?'海面':'展示架') + '｜拍手 ' + clapDiag +
       '｜捏推 ' + pinchPushDiag +
+      '｜' + armDiag(now) +
       '｜武器：' + lastWeapon +
       '｜' + ratioText('L','左手') + '｜' + ratioText('R','右手');
   }
