@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>雪風控制模擬器 v4</title>
+<title>雪風控制模擬器 v4.1</title>
 <style>
   * { box-sizing: border-box; }
   html, body { margin:0; height:100%; overflow:hidden; background:#10151c;
@@ -23,6 +23,7 @@
   button:hover { background:rgba(52,76,102,.95); }
   button.active { background:#2f6fb2; border-color:#9fd0ff; }
   .weaponBtn { background:#8c3a22; border-color:#ffb08a; }
+  #seaBtn { background:#146b7a; border-color:#7fe3f2; font-weight:700; padding:10px 18px; }
   #help { left:14px; bottom:52px; font-size:13.5px; line-height:1.65; max-width:340px; }
   #help b { color:#ffd9a0; }
   #diag { left:0; right:0; bottom:0; border-radius:0; border-left:0; border-right:0; border-bottom:0;
@@ -41,7 +42,7 @@
 <canvas id="scene"></canvas>
 <canvas id="landmarks"></canvas>
 
-<div class="panel" id="title">雪風控制模擬器 v4
+<div class="panel" id="title">雪風控制模擬器 v4.1
   <small>1940 就役初期・雙手控制定義測試（電腦視訊版）</small>
 </div>
 <div class="panel" id="status">正在啟動視訊與手部追蹤…</div>
@@ -59,11 +60,11 @@
 </div>
 
 <div class="panel" id="help">
-  <b>單手捏合</b>（拇指＋食指）左右拖＝轉向，上下拖＝升降／俯仰<br>
+  <b>單手捏合</b>（拇指＋食指）左右拖＝轉向，上下拖＝升降／俯仰；<b>捏住往鏡頭推＝逆時針轉、往後拉＝順時針轉</b><br>
   <b>雙手都捏合</b>：拉開靠近＝縮放、一起移動＝平面搬移、轉動兩手連線＝轉向<br>
   <b>揮手＝開砲</b>（沒捏合時快速往鏡頭推／往下揮）：<b>右手＝右舷</b>齊射、<b>左手＝左舷</b>齊射<br>
   <b>比中指＝防空機槍</b>：中指伸直、其他手指收起，停住約 0.18 秒觸發；比中指時掌心朝向鏡頭、手離鏡頭約 40–60cm<br>
-  <b>拍手＝切換海面／展示架</b>：雙掌相對、快速拍合（沒捏合時）<br>
+  <b>拍手＝切換海面／展示架</b>：雙手在胸前快速拍合（沒捏合時）；拍不到可按右上藍色按鈕<br>
   沒視訊時用滑鼠：拖曳＝單手；拖曳中按住 <b>Shift</b>（或右鍵拖曳）＝第二隻手
 </div>
 
@@ -1428,21 +1429,22 @@ function toggleSeaMode(){
   if (b) b.textContent = seaMode ? '拍手切換展示架' : '拍手切換海面';
 }
 // [clap-classifier-start]
-/* 拍手分類器：雙手中心快速接近並拍合。hist 為 {t,dist,pinch,facing} 序列。
-   條件：最新距離 <0.16（拍合）、350ms 內曾 >0.30、接近速度 >0.9 螢幕寬/秒、
-   掌心相對（facing）、過程中沒捏合。慢速靠近/單手/捏合都不觸發。 */
+/* 拍手分類器 v4.1（放寬）：hist 為 {t,dist,pinch} 序列。
+   條件：最新雙手中心距離 <0.22（拍合）、400ms 內曾 >0.34（明顯分開）、
+   接近速度 >0.75 螢幕寬/秒、過程中沒捏合。不再要求掌心相對——
+   視訊下掌面法向量太吵，是 v4 拍不到的主因。慢速靠近/雙手捏合操作不觸發。 */
 function classifyClap(hist){
   if (!hist || hist.length < 3) return false;
   const last = hist[hist.length-1];
-  if (last.dist >= 0.16 || last.pinch || !last.facing) return false;
+  if (last.dist >= 0.22 || last.pinch) return false;
   let far = null;
   for (const h of hist){
     if (h.pinch) return false;
-    if (last.t - h.t <= 350 && h.dist > 0.30 && (!far || h.dist > far.dist)) far = h;
+    if (last.t - h.t <= 400 && h.dist > 0.34 && (!far || h.dist > far.dist)) far = h;
   }
   if (!far) return false;
   const dt = (last.t - far.t)/1000;
-  return dt > 0 && (far.dist - last.dist)/dt > 0.9;
+  return dt > 0 && (far.dist - last.dist)/dt > 0.75;
 }
 // [clap-classifier-end]
 let clapHist = [], clapCooldownUntil = 0;
@@ -1604,16 +1606,28 @@ const mouseHands = new Map();
 let prevPinch = [];
 const waveTrack = new Map();
 const mfHold = new Map();   // 中指手勢停留計時
+let pinchPushDiag = '—';    // 捏推轉向診斷
 
 function applyGestures(pointers){
   const pinching = pointers.filter(p=>p.pinch);
-  const snap = pinching.map(p=>({ id:p.id, x:p.x, y:p.y }));
+  const snap = pinching.map(p=>({ id:p.id, x:p.x, y:p.y, handSize:p.handSize }));
   const prevById = new Map(prevPinch.map(p=>[p.id,p]));
 
   if (pinching.length===1 && prevPinch.length===1 && prevById.has(pinching[0].id)){
     const p = pinching[0], q = prevById.get(p.id);
     const dx = dead(p.x-q.x), dy = dead(p.y-q.y);
-    target.yaw -= dx * 3.2;
+    // 左右拖：往右拖船頭往右轉（yaw 增加＝由上往下看逆時針，船頭 +X 轉向 -Z）
+    target.yaw += dx * 3.2;
+    // 捏住往鏡頭推（手變大）＝逆時針轉；往後拉（手變小）＝順時針轉
+    if (p.handSize != null && q.handSize != null && q.handSize > .001){
+      const rel = (p.handSize - q.handSize) / q.handSize;
+      if (Math.abs(rel) > .003){
+        const dyaw = clamp(rel, -.05, .05) * 3.0;
+        target.yaw += dyaw;
+        pinchPushDiag = (rel>0?'推 ':'拉 ') + (rel*100).toFixed(1) + '%/幀 轉' +
+                        (dyaw*180/Math.PI>=0?'+':'') + (dyaw*180/Math.PI).toFixed(1) + '°';
+      }
+    }
     if (verticalMode==='lift')
       target.lift = clamp(target.lift - dy*1.5, 0, .95);
     else
@@ -1644,11 +1658,16 @@ function applyGestures(pointers){
   const hL = pointers.find(p=>p.id==='L'), hR = pointers.find(p=>p.id==='R');
   if (hL && hR && hL.cx != null && hR.cx != null){
     const dist = Math.hypot(hL.cx-hR.cx, hL.cy-hR.cy);
-    const facing = (hL.palmNx*hR.palmNx < 0 && Math.abs(hL.palmNx)>.30 && Math.abs(hR.palmNx)>.30)
-                   || dist < .10;
-    clapHist.push({ t:now, dist, pinch:hL.pinch||hR.pinch, facing });
-    while (clapHist.length && now-clapHist[0].t > 400) clapHist.shift();
-    clapDiag = '距離' + dist.toFixed(2) + (facing?' 掌相對':'');
+    clapHist.push({ t:now, dist, pinch:hL.pinch||hR.pinch });
+    while (clapHist.length && now-clapHist[0].t > 500) clapHist.shift();
+    let minD = dist, maxD = dist, farT = now;
+    for (const h of clapHist){
+      if (h.dist < minD) minD = h.dist;
+      if (h.dist > maxD){ maxD = h.dist; farT = h.t; }
+    }
+    const approach = (now>farT) ? (maxD-dist)/((now-farT)/1000) : 0;
+    clapDiag = '距離' + dist.toFixed(2) + ' 近速' + approach.toFixed(2) +
+               ' 最近' + minD.toFixed(2) + ((hL.pinch||hR.pinch)?' 捏合中不觸發':'');
     if (now >= clapCooldownUntil && classifyClap(clapHist)){
       toggleSeaMode(); clapCooldownUntil = now + 1000; clapHist = [];
       clapDiag = '拍手觸發！';
@@ -1899,6 +1918,7 @@ function loop(now){
       '｜中指偵測 L:' + (hands.has('L') ? (mfState.get('L')?'是':'否') : '—') +
       ' R:' + (hands.has('R') ? (mfState.get('R')?'是':'否') : '—') +
       '｜模式：' + (seaMode?'海面':'展示架') + '｜拍手 ' + clapDiag +
+      '｜捏推 ' + pinchPushDiag +
       '｜武器：' + lastWeapon +
       '｜' + ratioText('L','左手') + '｜' + ratioText('R','右手');
   }
