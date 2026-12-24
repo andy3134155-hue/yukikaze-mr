@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>雪風控制模擬器 v4.4</title>
+<title>雪風控制模擬器 v4.5</title>
 <style>
   * { box-sizing: border-box; }
   html, body { margin:0; height:100%; overflow:hidden; background:#10151c;
@@ -50,7 +50,7 @@
 <canvas id="scene"></canvas>
 <canvas id="landmarks"></canvas>
 
-<div class="panel" id="title">雪風控制模擬器 v4.4
+<div class="panel" id="title">雪風控制模擬器 v4.5
   <small>1940 就役初期・雙手控制定義測試（電腦視訊版）</small>
 </div>
 <div class="panel" id="status">正在啟動視訊與手部追蹤…</div>
@@ -75,6 +75,7 @@
   <b>雙手都捏合＝拉長縮短</b>：拉開靠近＝縮放（主要），一起移動／轉連線只微調位置與轉向<br>
   <b>雙手一起往上＝抬高到定位</b>；<b>雙手一起往下＝放回去</b>（雙手分開、沒捏合時）<br>
   <b>舉手蓄勢開砲</b>：<b>右手舉高停住 1 秒</b>→右舷就緒，再<b>往前揮</b>＝右舷齊射；<b>左手</b>同理＝左舷。就緒後 3 秒內往前／往下揮才有效，沒蓄勢揮手不會開砲<br>
+  <b>砲塔轉向</b>：舉手蓄勢時砲塔就慢慢轉向該舷；開砲後停在該舷，同手再舉＝原地蓄力連續開砲；換另一手舉起＝砲塔橫越轉到另一舷；<b>超過 5 秒沒動作砲塔回主位</b><br>
   <b>比中指＝防空機槍</b>：中指伸直、其他手指收起，停住約 0.18 秒觸發；比中指時掌心朝向鏡頭、手離鏡頭約 40–60cm<br>
   <b>拍手＝切換海面／展示架</b>：雙手在胸前快速拍合（沒捏合時）；拍不到可按右上藍色按鈕<br>
   沒視訊時用滑鼠：拖曳＝單手；拖曳中按住 <b>Shift</b>（或右鍵拖曳）＝第二隻手；按住 <b>F</b>＋滑鼠繞畫面中心畫圈＝迴轉模式
@@ -1464,9 +1465,86 @@ let clapHist = [], clapCooldownUntil = 0;
 /* 主炮塔轉接給開砲動畫用（沿用 VR 版 mainTurrets 註冊） */
 const turrets = mainTurrets.map(t => ({ userData:{
   face:t.dir, barrels:t.barrels, recoil:0, group:t.group,
-  baseRotY:t.group.rotation.y, targetRotY:t.group.rotation.y,
+  baseRotY:t.group.rotation.y,
   muzzleObj:t.barrels[0].userData.muzzle,
   muzzleObjs:t.barrels.map(b=>b.userData.muzzle) } }));
+
+/* 砲塔轉向狀態機 v4.5：
+   pos 連續值 -1=左舷正橫、0=主位（前後縱列）、+1=右舷正橫。
+   舉手蓄勢開始就轉向該舷（讀秒期間慢慢轉，蓄勢完成時大致到位）；
+   開砲後停在該舷；同舷再舉手 target 不變＝原地蓄力、不動；
+   另一手舉起＝橫越到另一舷；超過 5 秒無相關動作（沒舉手/沒開砲）
+   ＝慢慢回主位。轉速機械感：主位→正橫約 1.35 秒、舷→舷約 2.7 秒，
+   smoothstep 緩入緩出。 */
+// [turret-state-start]
+const TURRET_IDLE_MS = 5000;              // 超過 5 秒沒動作回主位
+const TURRET_TRAVERSE_MS = 1350;          // 主位→正橫（1 單位）所需毫秒
+function createTurretState(now){
+  return { pos:0, from:0, target:0, start:now, dur:0, lastAction:now };
+}
+function turretPosAt(st, now){
+  if (!st.dur) return st.target;
+  const k = Math.max(0, Math.min(1, (now-st.start)/st.dur));
+  const e = k*k*(3-2*k);                  // smoothstep 緩入緩出
+  return st.from + (st.target-st.from)*e;
+}
+function turretTrainTo(st, side, now){
+  st.lastAction = now;                    // 舉手/開砲都算有動作
+  if (st.target === side) return st;      // 同舷原地蓄力：不重啟、不動
+  st.pos = turretPosAt(st, now);
+  st.from = st.pos; st.target = side; st.start = now;
+  st.dur = Math.abs(side-st.pos) * TURRET_TRAVERSE_MS;
+  return st;
+}
+function turretUpdate(st, now){
+  st.pos = turretPosAt(st, now);
+  if (st.target !== 0 && now - st.lastAction >= TURRET_IDLE_MS){
+    st.from = st.pos; st.target = 0; st.start = now;   // 回主位
+    st.dur = Math.abs(st.pos) * TURRET_TRAVERSE_MS;
+    st.pos = turretPosAt(st, now);
+  }
+  return st;
+}
+function turretPhase(st, now){
+  const moving = st.dur > 0 && now < st.start + st.dur;
+  if (moving) return st.target === 0 ? 'returning' : 'training';
+  return st.target !== 0 ? 'trained' : 'home';
+}
+function turretRemainingMs(st, now){
+  return Math.max(0, st.start + st.dur - now);
+}
+// [turret-state-end]
+const turretState = createTurretState(performance.now());
+const turretSideName = side => side > 0 ? '右舷' : side < 0 ? '左舷' : '主位';
+function turretHudText(now){
+  const ph = turretPhase(turretState, now);
+  if (ph === 'training')  return '砲塔轉向' + turretSideName(turretState.target) + '…';
+  if (ph === 'returning') return '砲塔回主位中…';
+  if (ph === 'trained'){
+    const left = Math.max(0, (TURRET_IDLE_MS-(now-turretState.lastAction))/1000);
+    return turretSideName(turretState.target) + '砲塔就位（' + left.toFixed(0) + ' 秒無動作回主位）';
+  }
+  return null;
+}
+function turretDiag(now){
+  const ph = turretPhase(turretState, now);
+  const phName = { training:'轉向中', returning:'回主位中', trained:'就位', home:'主位' }[ph];
+  return '砲塔 ' + turretSideName(turretState.target) + phName +
+         ' pos' + turretState.pos.toFixed(2) +
+         ' 閒置' + ((now-turretState.lastAction)/1000).toFixed(1) + 's';
+}
+/* 每幀把 turretState.pos 套到三座砲塔：前砲塔主位 rotY=0、後砲塔主位
+   rotY=π，pos=+1（右舷）時都指向 +Z、pos=-1（左舷）指向 -Z。
+   轉向該舷時炮管微微仰起。 */
+function applyTurretTrain(now){
+  turretUpdate(turretState, now);
+  const pos = turretState.pos;
+  for (const t of turrets){
+    t.userData.group.rotation.y = t.userData.baseRotY - t.userData.face * pos * Math.PI/2;
+    const elev = 0.085 + 0.11 * Math.abs(pos);
+    t.userData.barrels.forEach(bg => bg.rotation.z = elev);
+  }
+}
 
 /* ============ 開砲動畫 ============ */
 const smokeTex = (()=>{ const c=document.createElement('canvas'); c.width=c.height=64;
@@ -1489,10 +1567,11 @@ function fire(side){
   if (now < fireCooldownUntil) return;
   fireCooldownUntil = now + 1500;
   lastWeapon = side > 0 ? '右舷齊射' : '左舷齊射';
-  const trainY = side > 0 ? -Math.PI/2 : Math.PI/2;   // 炮口轉向該舷
-  turrets.forEach(t => t.userData.targetRotY = trainY);
+  turretTrainTo(turretState, side, now);   // 按鈕開砲也先轉砲塔（同舷已就位則不動）
   cameraShake = Math.max(cameraShake, .55);
-  turrets.forEach((t,i)=> setTimeout(()=>fireTurret(t, side), 380 + i*140));
+  // 等砲塔大致轉到位才齊射；已就位（連續開砲）幾乎立即
+  const delay = Math.max(120, Math.min(1400, turretRemainingMs(turretState, now)));
+  turrets.forEach((t,i)=> setTimeout(()=>fireTurret(t, side), delay + i*140));
 }
 function fireTurret(t, side){
   t.userData.recoil = 1;
@@ -1644,10 +1723,6 @@ function updateEffects(dt){
     spawnAAShot(nowMs); aaNextShot = nowMs + 70;
   }
   for (const t of turrets){
-    let dy = t.userData.targetRotY - t.userData.group.rotation.y;
-    while (dy >  Math.PI) dy -= Math.PI*2;
-    while (dy < -Math.PI) dy += Math.PI*2;
-    t.userData.group.rotation.y += dy * Math.min(1, dt*5);
     t.userData.recoil = Math.max(0, t.userData.recoil - dt*2.1);
     t.userData.barrels.forEach(bg => bg.position.x = bg.userData.baseX - .014 * Math.pow(t.userData.recoil,1.4));
   }
@@ -1715,22 +1790,30 @@ const armState = { L:{ phase:'idle', since:0, armedUntil:0 },
 function armText(id, now){
   const st = armState[id], side = id==='L' ? '左' : '右', broad = id==='L' ? '左舷' : '右舷';
   if (st.phase === 'charging')
-    return { text:side+'手蓄勢中…'+((now-st.since)/1000).toFixed(1)+'s / '+(ARM_HOLD_MS/1000).toFixed(1)+'s',
+    return { text:broad+'蓄力中（'+side+'手）…'+((now-st.since)/1000).toFixed(1)+'s / '+(ARM_HOLD_MS/1000).toFixed(1)+'s',
              frac:Math.min(1,(now-st.since)/ARM_HOLD_MS), armed:false };
   if (st.phase === 'armed')
-    return { text:broad+'就緒，往前揮開炮！（'+Math.max(0,(st.armedUntil-now)/1000).toFixed(1)+'s）',
+    return { text:broad+'就緒，揮下開炮！（'+Math.max(0,(st.armedUntil-now)/1000).toFixed(1)+'s）',
              frac:Math.max(0,(st.armedUntil-now)/ARM_WINDOW_MS), armed:true };
   return null;
 }
 function updateArmHud(now){
   const hud = document.getElementById('armHud');
   const infos = ['R','L'].map(id=>armText(id, now)).filter(Boolean);
-  if (!infos.length){ hud.style.display = 'none'; return; }
+  const tText = turretHudText(now);
+  if (!infos.length && !tText){ hud.style.display = 'none'; return; }
   const main = infos.find(i=>i.armed) || infos[0];
   hud.style.display = 'block';
-  hud.classList.toggle('armed', !!main.armed);
-  document.getElementById('armText').textContent = infos.map(i=>i.text).join('｜');
-  document.getElementById('armFill').style.width = (main.frac*100).toFixed(0) + '%';
+  hud.classList.toggle('armed', !!(main && main.armed));
+  const parts = infos.map(i=>i.text);
+  if (tText) parts.push(tText);
+  document.getElementById('armText').textContent = parts.join('｜');
+  let frac;
+  if (main) frac = main.frac;
+  else if (turretState.dur > 0 && now < turretState.start + turretState.dur)
+    frac = (now-turretState.start)/turretState.dur;         // 轉向進度
+  else frac = Math.max(0, 1-(now-turretState.lastAction)/TURRET_IDLE_MS);  // 回主位倒數
+  document.getElementById('armFill').style.width = (Math.max(0,Math.min(1,frac))*100).toFixed(0) + '%';
 }
 function armDiag(now){
   const f = id => { const st = armState[id];
@@ -1913,6 +1996,9 @@ function applyGestures(pointers){
     const other = pointers.find(q=>q.id===(id==='L'?'R':'L'));
     const raised = !!(p && !p.pinch && p.cy != null && p.cy < ARM_RAISE_Y &&
                       !(other && other.cy != null && other.cy < ARM_RAISE_Y));   // 雙手都舉高＝抬船，不蓄勢
+    // 舉手蓄勢開始，砲塔就慢慢轉向該舷；同舷再舉＝原地蓄力不動；
+    // 另一手舉起＝橫越轉到另一舷（turretTrainTo 內部處理）
+    if (raised) turretTrainTo(turretState, id === 'L' ? -1 : 1, now);
     const res = updateArm(armState[id], raised, wave, now);
     armState[id] = res.state;
     if (res.fire){ fire(id === 'L' ? -1 : 1); waveTrack.delete(id); }
@@ -2136,6 +2222,7 @@ function loop(now){
   camera.position.x = (Math.random()-.5)*.055*cameraShake;
   camera.position.y = 2.4 + (Math.random()-.5)*.045*cameraShake;
   camera.lookAt(0,-0.1,0);
+  applyTurretTrain(now);
   updateEffects(dt);
   renderer.render(scene, camera);
 
@@ -2154,7 +2241,7 @@ function loop(now){
       '｜迴轉 ' + orbitDiag + '｜升降手勢 ' + liftDiag +
       '｜模式：' + (seaMode?'海面':'展示架') + '｜拍手 ' + clapDiag +
       '｜捏推 ' + pinchPushDiag +
-      '｜' + armDiag(now) + '｜揮手 ' + waveDiag + '｜觸發：' + lastWaveReason +
+      '｜' + armDiag(now) + '｜' + turretDiag(now) + '｜揮手 ' + waveDiag + '｜觸發：' + lastWaveReason +
       '｜武器：' + lastWeapon +
       '｜' + ratioText('L','左手') + '｜' + ratioText('R','右手');
   }
