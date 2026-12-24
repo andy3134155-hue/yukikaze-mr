@@ -57,9 +57,9 @@
 </head>
 <body>
 <div id="app"></div>
-<div id="credit">雪風 MR v2 · YUKIKAZE · 1940 就役初期</div>
+<div id="credit">雪風 MR v2.1 · YUKIKAZE · 1940 就役初期</div>
 <div id="ui">
-  <h1>雪風 MR v2 — 放在你房間裡的軍艦</h1>
+  <h1>雪風 MR v2.1 — 放在你房間裡的軍艦</h1>
   <p>用 Quest 3 瀏覽器開啟，按下按鈕後，雪風會先站在拋光木座展示架上，透過彩色透視和你的房間在一起。拍手切換海面模式；雙手捏住拉開放大、一前一後扭轉；雙手一起往上抬高、往下放回。右手舉高停 1 秒蓄力、揮下右舷開砲，左手同理左舷；比中指是防空機槍。MR 裡視野下方有浮動面板，所有手勢都有按鈕後備。</p>
   <button id="enter" type="button">進入 MR</button>
   <div id="status" role="status">準備中…</div>
@@ -6115,6 +6115,85 @@ root.add(seaGroup);
   seaGroup.userData.blobMat=blob.material;
 })();
 
+// ---------- room sea (v2.1): one large shader plane at floor level so
+// the whole room feels like it is on the open sea. Radius 45 m, waves
+// near the ship calming with distance, foam collar/wake around the hull
+// footprint, horizon glow + alpha fade instead of a hard disc edge.
+// Single plane, shader-only waves: cheap on Quest 3. ----------
+var SEA_RADIUS = 45;
+var roomSeaMat = new THREE.ShaderMaterial({
+  transparent:true, depthWrite:false,
+  uniforms:{
+    uTime:{value:0}, uAlpha:{value:0}, uRadius:{value:1.2},
+    uYaw:{value:0}, uShipScale:{value:1}, uFoam:{value:0}
+  },
+  vertexShader:[
+    'uniform float uTime; varying vec2 vP; varying float vW;',
+    'void main(){ vec3 p=position; vP=p.xy;',
+    '  float r=length(p.xy);',
+    '  float amp=exp(-r*0.10);',   // lively near ship, calm far away
+    '  float w=(sin(p.x*2.6+uTime*1.35)*0.020+cos(p.y*3.4+uTime*1.05)*0.018',
+    '          +sin((p.x+p.y)*5.2-uTime*1.8)*0.008)*amp;',
+    '  p.z+=w; vW=w;',
+    '  gl_Position=projectionMatrix*modelViewMatrix*vec4(p,1.0); }'
+  ].join('\n'),
+  fragmentShader:[
+    'uniform float uTime; uniform float uAlpha; uniform float uRadius;',
+    'uniform float uYaw; uniform float uShipScale; uniform float uFoam;',
+    'varying vec2 vP; varying float vW;',
+    'float hash(vec2 p){ return fract(sin(dot(p,vec2(127.1,311.7)))*43758.5453); }',
+    'float noise(vec2 p){ vec2 i=floor(p), f=fract(p); f=f*f*(3.0-2.0*f);',
+    '  return mix(mix(hash(i),hash(i+vec2(1,0)),f.x),',
+    '             mix(hash(i+vec2(0,1)),hash(i+vec2(1,1)),f.x),f.y); }',
+    'void main(){',
+    '  float r=length(vP);',
+    '  vec3 deep=vec3(0.010,0.110,0.255); vec3 lite=vec3(0.070,0.315,0.530);',
+    '  vec3 horizon=vec3(0.55,0.72,0.83);',
+    '  float n=noise(vP*1.35+vec2(uTime*0.16,uTime*0.07));',
+    '  float n2=noise(vP*4.6-vec2(uTime*0.35,0.0));',
+    '  float n3=noise(vP*13.0+vec2(0.0,uTime*0.5));',
+    '  vec3 col=mix(deep,lite,n*0.55+n2*0.32+vW*7.0);',
+    '  col+=pow(n3,8.0)*0.5*exp(-r*0.06)*vec3(0.85,0.93,1.0);', // sparkle near
+    // distance fog toward a pale horizon so the edge melts into passthrough
+    '  col=mix(col,horizon,smoothstep(6.0,38.0,r)*0.78);',
+    // foam collar + bow wave + stern wake in ship model coords:
+    // rotate room-local point into ship frame (bow +X), divide by scale
+    '  float cy=cos(uYaw), sy=sin(uYaw);',
+    '  vec2 sp=vec2(cy*vP.x+sy*vP.y, sy*vP.x-cy*vP.y)/max(uShipScale,0.001);', // vP.y=-worldZ
+    '  float mx=sp.x, mz=abs(sp.y);',
+    '  float prof=smoothstep(-0.35,-0.10,mx)*(1.0-0.72*smoothstep(0.10,0.35,mx));',
+    '  float hw=0.040*prof+0.004;',
+    '  float collar=smoothstep(0.022,0.002,abs(mz-hw))',
+    '              *smoothstep(-0.37,-0.30,mx)*smoothstep(0.37,0.32,mx);',
+    '  float churn=smoothstep(hw+0.012,hw-0.02,mz)',
+    '             *smoothstep(-0.37,-0.30,mx)*smoothstep(0.37,0.32,mx)*0.4;',
+    '  float bowD=abs(mz-(0.35-mx)*0.45);',
+    '  float bow=smoothstep(0.020,0.0,bowD)*step(mx,0.35)*smoothstep(-0.05,0.28,mx);',
+    '  float wakeW=0.030+(-0.35-mx)*0.38;',
+    '  float wakeEdge=smoothstep(0.020,0.0,abs(mz-wakeW))*step(mx,-0.35);',
+    '  float wakeChurn=smoothstep(wakeW,0.0,mz)*step(mx,-0.35)*0.8;',
+    '  float wakeFade=smoothstep(-1.35,-0.55,mx);',
+    '  float foamN=0.45+0.55*noise(sp*vec2(160.0,120.0)+vec2(uTime*1.4,0.0));',
+    '  float foam=clamp((collar*0.9+churn*0.7+bow*0.65',
+    '             +(wakeEdge*0.75+wakeChurn*0.7)*wakeFade)*foamN,0.0,1.0)*uFoam;',
+    '  col=mix(col,vec3(0.93,0.97,1.0),foam*0.8);',
+    // expanding flood front + horizon glow ring at the current radius
+    '  float front=1.0-smoothstep(uRadius*0.80,uRadius,r);',
+    '  float glow=smoothstep(uRadius*0.86,uRadius*0.97,r)',
+    '            *(1.0-smoothstep(uRadius*0.97,uRadius*1.0,r));',
+    '  col+=glow*vec3(0.35,0.45,0.50);',
+    '  float alpha=max(0.96*front,glow*0.55)*uAlpha;',
+    '  if(alpha<0.003) discard;',
+    '  gl_FragColor=vec4(col,alpha); }'
+  ].join('\n')
+});
+var roomSea = new THREE.Mesh(new THREE.PlaneGeometry(SEA_RADIUS*2, SEA_RADIUS*2, 128, 128), roomSeaMat);
+roomSea.rotation.x = -Math.PI/2;
+roomSea.renderOrder = 1;
+roomSea.visible = false;
+scene.add(roomSea);
+function seaLevelY(){ return (renderer.xr.isPresenting ? xrFloorY : 0) + 0.015; }
+
 // ---------- display stand (DISPLAY mode, default): polished wood plinth,
 // brass plaque, V cradles -- ported from simulator v4.6 ----------
 var displayGroup = new THREE.Group();
@@ -6209,10 +6288,12 @@ function makeLabel(id, def){
     new THREE.BufferGeometry().setFromPoints([def.anchor, def.pos.clone().add(new THREE.Vector3(0,-0.014,0))]),
     new THREE.LineBasicMaterial({ color:0xffffff, transparent:true, opacity:0.65 }));
   labelGroup.add(line);
+  sp.userData.base = [0.128,0.0288];
   labelSprites[id] = sp;
   return sp;
 }
 Object.keys(labelDefs).forEach(function(id){ makeLabel(id, labelDefs[id]); });
+labelSprites.title.userData.base = [0.145,0.0326];
 labelSprites.title.scale.set(0.145,0.0326,1);
 
 var ring = new THREE.Mesh(new THREE.TorusGeometry(0.030,0.0016,10,40),
@@ -6224,12 +6305,9 @@ var selectedLabel = null;
 function selectLabel(id){
   selectedLabel = id;
   Object.keys(labelSprites).forEach(function(k){
-    var sp = labelSprites[k];
-    var base = k==='title' ? [0.145,0.0326] : [0.128,0.0288];
-    var f = (k===id) ? 1.45 : 1.0;
-    sp.scale.set(base[0]*f, base[1]*f, 1);
-    sp.material.opacity = (!id || k===id || k==='title') ? 1 : 0.45;
+    labelSprites[k].material.opacity = (!id || k===id || k==='title') ? 1 : 0.45;
   });
+  applyTransform();   // re-applies label sizes incl. selection + scale comp
   partBtns.forEach(function(b){
     b.setAttribute('aria-pressed', b.getAttribute('data-label')===id ? 'true' : 'false');
   });
@@ -6249,14 +6327,28 @@ partBtns.forEach(function(b){
 });
 
 // ---------- interaction state ----------
-var HOME = { yaw:0.55, pitch:0.04, scale:1.0 };
+var SCALE_MIN = 0.45, SCALE_MAX = 8.4;   // v2.1: max 3.5x the old 2.4 cap
+var HOME = { yaw:0.55, pitch:0.04, scale:1.15 };
 var yaw = HOME.yaw, pitch = HOME.pitch, rootScale = HOME.scale;
 function applyTransform(){
   shipPivot.rotation.set(pitch, yaw, 0, 'YXZ');
   seaGroup.rotation.y = yaw;
   displayGroup.rotation.y = yaw;
-  if (artGroup) artGroup.rotation.y = yaw;
+  if (artGroup){
+    artGroup.rotation.y = yaw;
+    // artwork frames stop growing past ~2.6x ship scale so they stay
+    // readable gallery panels instead of walls when the ship is huge
+    artGroup.scale.setScalar(Math.min(1, 2.6/rootScale));
+  }
   root.scale.setScalar(rootScale);
+  // labels grow only with sqrt(scale): readable at 8.4x, not gigantic.
+  // (panel is head-anchored at fixed size, always reachable)
+  var lc = 1/Math.sqrt(clamp(rootScale, 1, SCALE_MAX));
+  Object.keys(labelSprites).forEach(function(k){
+    var sp = labelSprites[k], b = sp.userData.base || [0.128,0.0288];
+    var f = (k === selectedLabel) ? 1.45 : 1.0;
+    sp.scale.set(b[0]*f*lc, b[1]*f*lc, 1);
+  });
 }
 applyTransform();
 
@@ -6531,7 +6623,7 @@ function armHudText(now){
 }
 function setSeaMode(on, source){
   seaMode = !!on;
-  setStatus(seaMode ? '海面模式：雪風浮在浪上，拍手切回展示架。'
+  setStatus(seaMode ? '海面模式：整個房間變成海，雪風浮在水線上，雙手捏住拉開可以放大到 8.4 倍。拍手切回展示架。'
                     : '展示架模式：雪風架在木座上，拍手切換海面。');
   if (source) setPanelMsg(seaMode ? '海面模式' : '展示架模式', 1300);
   refreshPanel();
@@ -6568,7 +6660,7 @@ var panelMsg = '', panelMsgUntil = 0;   // transient feedback (開砲 / 手勢�
 // so a screenshot shows exactly where a gesture is stuck (hand tracked?
 // palm direction? forward speed vs threshold? hand-tracking enabled?).
 var gestureDiag = {
-  line1: '雪風 MR v2｜手勢診斷：尚未進入 MR',
+  line1: '雪風 MR v2.1｜手勢診斷：尚未進入 MR',
   line2: '拍手海面・舉手蓄力揮下開砲・中指防空・雙手上下升降',
   line3: '最近手勢：(尚無)',
   warn: false
@@ -6584,7 +6676,7 @@ function hintText(){
   if (lifted) return '船體升起中：雙手往下放回・舉手蓄力開砲';
   if (wireOn) return '船框模式中，再按一次恢復彩色材質';
   if (artOn) return '大學時代的雪風在船尾後方展示中';
-  return (seaMode ? '海面模式' : '展示架模式') + '｜雪風 MR v2｜拍手切換・舉手蓄力開砲';
+  return (seaMode ? '海面模式' : '展示架模式') + '｜雪風 MR v2.1｜拍手切換・舉手蓄力開砲';
 }
 function buttonLabel(action){
   if (action === 'place') return placing ? '取消放置' : '重新定位';
@@ -7523,11 +7615,12 @@ function updateXRInteraction(){
     var ctrls = Array.from(active.keys());
     ctrls[0].getWorldPosition(tmpV); ctrls[1].getWorldPosition(tmpV2);
     var d = tmpV.distanceTo(tmpV2);
-    // stretch apart = enlarge, together = shrink (gain 1.35, frame-clamped)
+    // stretch apart = enlarge, together = shrink (gain 1.9 so reaching
+    // the new 8.4x max takes few regrips, frame-clamped against jitter)
     if (pinchPrevDist > 0.02 && d > 0.02){
-      var factor = Math.pow(d/pinchPrevDist, 1.35);
-      factor = clamp(factor, 0.90, 1.11);
-      rootScale = clamp(rootScale * factor, 0.45, 2.4);
+      var factor = Math.pow(d/pinchPrevDist, 1.9);
+      factor = clamp(factor, 0.88, 1.14);
+      rootScale = clamp(rootScale * factor, SCALE_MIN, SCALE_MAX);
     }
     pinchPrevDist = d;
     // one front one back = yaw twist: real 3D depth difference of the two
@@ -7921,7 +8014,7 @@ function updateGestureDiag(now, force){
   });
   var line1, line2, warn = false;
   if (!renderer.xr.isPresenting){
-    line1 = '雪風 MR v2｜手勢診斷：尚未進入 MR';
+    line1 = '雪風 MR v2.1｜手勢診斷：尚未進入 MR';
     line2 = '拍手海面・舉手蓄力揮下開砲・中指防空・雙手上下升降';
   } else {
     line1 = handDiagText('左手', left || handSamples[0]) + '｜' +
@@ -7936,7 +8029,7 @@ function updateGestureDiag(now, force){
     }
     line2 = ht + '｜' + gestureStatus;
   }
-  var line3 = '雪風 MR v2｜最近手勢：' + lastGestureText;
+  var line3 = '雪風 MR v2.1｜最近手勢：' + lastGestureText;
   if (line1 !== gestureDiag.line1 || line2 !== gestureDiag.line2 ||
       line3 !== gestureDiag.line3 || warn !== gestureDiag.warn){
     gestureDiag.line1 = line1; gestureDiag.line2 = line2;
@@ -8016,7 +8109,7 @@ el.addEventListener('pointermove', function(e){
   } else if (pointers.size===2){
     var v = Array.from(pointers.values());
     var d=Math.hypot(v[0].x-v[1].x, v[0].y-v[1].y);
-    if (lastPinch>0) rootScale = clamp(rootScale*d/lastPinch,0.45,2.4);
+    if (lastPinch>0) rootScale = clamp(rootScale*Math.pow(d/lastPinch,1.4),SCALE_MIN,SCALE_MAX);
     lastPinch=d;
   }
   applyTransform();
@@ -8034,7 +8127,7 @@ el.addEventListener('pointerup', pointerUp);
 el.addEventListener('pointercancel', pointerUp);
 el.addEventListener('wheel', function(e){
   e.preventDefault();
-  rootScale = clamp(rootScale*(e.deltaY<0?1.08:0.93),0.45,2.4);
+  rootScale = clamp(rootScale*(e.deltaY<0?1.12:0.90),SCALE_MIN,SCALE_MAX);
   applyTransform();
 },{ passive:false });
 
@@ -8299,10 +8392,27 @@ renderer.setAnimationLoop(function(){
     displayGroup.scale.set(1-0.05*modeMix, 1-0.30*modeMix, 1-0.05*modeMix);
     displayGroup.position.y = -0.022*modeMix;
   }
-  seaGroup.visible = modeMix > 0.02;
+  // local resin sea base hands over to the room sea: it shrinks/sinks
+  // away as the flood expands (desktop keeps it as the tabletop sea
+  // under the ship while the room sea spreads across the floor)
+  seaGroup.visible = modeMix > 0.02 && (!renderer.xr.isPresenting || modeMix < 0.72);
   if (seaGroup.visible){
-    seaGroup.scale.set(0.94+0.06*modeMix, 0.55+0.45*modeMix, 0.94+0.06*modeMix);
-    seaGroup.position.y = -(1-modeMix)*0.025;
+    var handOver = renderer.xr.isPresenting ? modeMix : 0;
+    var ls = (0.94+0.06*modeMix) * (1-0.55*handOver);
+    seaGroup.scale.set(ls, 0.55+0.45*modeMix, ls);
+    seaGroup.position.y = -(1-modeMix)*0.025 - handOver*0.05;
+  }
+  // room sea: expands outward from the ship like the room flooding,
+  // centred under the ship at floor level
+  roomSea.visible = modeMix > 0.02;
+  if (roomSea.visible){
+    var ease = modeMix*modeMix*(3-2*modeMix);
+    roomSea.position.set(root.position.x, seaLevelY(), root.position.z);
+    roomSeaMat.uniforms.uTime.value = t*motionScale;
+    roomSeaMat.uniforms.uAlpha.value = Math.min(1, modeMix*1.6);
+    roomSeaMat.uniforms.uRadius.value = 1.2 + (SEA_RADIUS-1.2)*ease;
+    roomSeaMat.uniforms.uYaw.value = yaw;
+    roomSeaMat.uniforms.uShipScale.value = rootScale;
   }
   applyTurretTrain(now);
   // hull lift: smooth rise out of the sea base (labels rise with it, the
@@ -8311,10 +8421,20 @@ renderer.setAnimationLoop(function(){
   if (Math.abs(liftTarget - liftCurrent) < 0.0004) liftCurrent = liftTarget;
   var liftF = LIFT_H > 0 ? liftCurrent/LIFT_H : 0;
   var displayLift = (1-modeMix)*0.040;   // hull rests on cradles in display mode
-  labelGroup.position.y = liftCurrent + displayLift;
+  // cap world-space lift so a huge ship rises ~0.42 m, not 1.5 m
+  var liftApplied = liftCurrent / Math.max(1, rootScale/2.4);
+  labelGroup.position.y = liftApplied + displayLift;
+  // in MR sea mode the ship settles from stand height down to the floor
+  // waterline; on desktop it stays on the table (room sea floods floor)
+  var seaDrop = 0;
+  if (renderer.xr.isPresenting && modeMix > 0)
+    seaDrop = modeMix * clamp((root.position.y - seaLevelY())/rootScale, 0, 1.2);
+  shipPivot.position.y = 0.02 - seaDrop;
+  if (artGroup) artGroup.position.y = -seaDrop;
+  roomSeaMat.uniforms.uFoam.value = modeMix * (1 - liftF*0.85);
   if (seaGroup.userData.blobMat)
     seaGroup.userData.blobMat.opacity = (1 - liftF*0.55) * modeMix;
-  ship.position.y = -0.018 + liftCurrent + displayLift
+  ship.position.y = -0.018 + liftApplied + displayLift
     + modeMix*Math.sin(t*1.35)*0.0038*motionScale*(1 - liftF*0.7);  // sea bob
   ship.rotation.z = modeMix*Math.sin(t*0.9+1.2)*0.008*motionScale*(1 - liftF*0.7)
     + fireShake*Math.sin(t*55);            // recoil shudder after a salvo
