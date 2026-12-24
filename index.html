@@ -60,7 +60,7 @@
 <div id="credit">雪風 YUKIKAZE · 1940 就役初期</div>
 <div id="ui">
   <h1>雪風 1940 — 放在你房間裡的軍艦</h1>
-  <p>用 Quest 3 瀏覽器開啟，按下按鈕後，雪風會出現在你面前，透過彩色透視和你的房間在一起。MR 裡視野下方有浮動面板，可以重新定位、切換船框模式、把船體升出海面看船底，還能展示大學時代畫的雪風。也可以雙手掌心朝上舉起升船、朝下放下，彈一下手指主炮就會開砲。</p>
+  <p>用 Quest 3 瀏覽器開啟，按下按鈕後，雪風會出現在你面前，透過彩色透視和你的房間在一起。MR 裡視野下方有浮動面板，可以重新定位、切換船框模式、把船體升出海面看船底，還能展示大學時代畫的雪風。也可以雙手掌心朝上停留升船、朝下停留放回海面，單手往前揮出主炮就會開砲（彈手指也可以）。</p>
   <button id="enter" type="button">進入 MR</button>
   <div id="status" role="status">準備中…</div>
   <details id="diagBox">
@@ -85,7 +85,7 @@
   <div class="hint">
     <span>單手捏住拖曳：旋轉</span><span>雙手捏住拉開／合攏：放大縮小</span>
     <span>重新定位：看著想放的位置捏合確認</span><span>升起船體：看紅色船底・螺旋槳・舵</span><span>大學作品：船尾後方展示大學時代的雪風圖</span>
-    <span>雙手掌心朝上舉起：升起船體</span><span>雙手掌心朝下放下：放回海面</span><span>彈手指：主炮開砲</span>
+    <span>單手往前揮出：主炮開砲</span><span>雙手掌心朝上停留：升起船體</span><span>雙手掌心朝下停留：放回海面</span><span>彈手指：備用開砲</span>
     <span>點炮塔・魚雷管・艦橋：看標籤</span><span>電腦預覽：拖曳旋轉、滾輪縮放、空白鍵開砲</span>
   </div>
 </div>
@@ -6380,20 +6380,31 @@ function roundRectPath(x, px, py, w, h, r){
   x.closePath();
 }
 var panelMsg = '', panelMsgUntil = 0;   // transient feedback (開砲 / 手勢升降)
+// Live gesture diagnostics, redrawn on the MR panel a few times a second
+// so a screenshot shows exactly where a gesture is stuck (hand tracked?
+// palm direction? forward speed vs threshold? hand-tracking enabled?).
+var gestureDiag = {
+  line1: '手勢診斷：尚未進入 MR',
+  line2: '往前揮手開砲・雙掌朝上停留升船・朝下停留降船',
+  line3: '最近手勢：(尚無)',
+  warn: false
+};
+var sessionHandTracking = null;   // true / false / null = unknown or no session
 function hintText(){
   if (panelMsg && performance.now() < panelMsgUntil) return panelMsg;
   if (placing) return '看著想放的位置，捏合確認放置';
-  if (lifted && wireOn) return '船體升起＋船框中，雙掌朝下放回';
-  if (lifted) return '船體升起中：雙掌朝下放回・彈指開砲';
+  if (lifted && wireOn) return '船體升起＋船框中，雙掌朝下停留放回';
+  if (lifted) return '船體升起中：雙掌朝下停留放回・往前揮手開砲';
   if (wireOn) return '船框模式中，再按一次恢復彩色材質';
   if (artOn) return '大學時代的雪風在船尾後方展示中';
-  return '雙掌朝上舉升船・朝下放下・彈指開砲';
+  return '往前揮手開砲・雙掌朝上停留升船・朝下停留降船';
 }
 function buttonLabel(action){
   if (action === 'place') return placing ? '取消放置' : '重新定位';
   if (action === 'wire') return '船框模式';
   if (action === 'lift') return lifted ? '放回海面' : '升起船體';
   if (action === 'art') return '大學作品';
+  if (action === 'fire') return '開砲';
   return '重設';
 }
 function buttonActive(action){
@@ -6401,32 +6412,39 @@ function buttonActive(action){
          (action === 'lift' && lifted) || (action === 'art' && artOn);
 }
 var panelBgCanvas = document.createElement('canvas');
-panelBgCanvas.width = 1152; panelBgCanvas.height = 176;
+panelBgCanvas.width = 1280; panelBgCanvas.height = 300;
 var panelBgTex = new THREE.CanvasTexture(panelBgCanvas);
 panelBgTex.anisotropy = MAX_ANISO; panelBgTex.colorSpace = THREE.SRGBColorSpace;
-var panelBg = new THREE.Mesh(new THREE.PlaneGeometry(0.70, 0.1065),
+var panelBg = new THREE.Mesh(new THREE.PlaneGeometry(0.78, 0.1828),
   new THREE.MeshBasicMaterial({ map:panelBgTex, transparent:true, depthWrite:false }));
 panelBg.renderOrder = 30;
 panelGroup.add(panelBg);
 function drawPanelBg(){
   var x = panelBgCanvas.getContext('2d');
-  x.clearRect(0, 0, 1152, 176);
-  roundRectPath(x, 4, 4, 1144, 168, 36);
+  x.clearRect(0, 0, 1280, 300);
+  roundRectPath(x, 4, 4, 1272, 292, 36);
   x.fillStyle = 'rgba(13,25,38,0.88)'; x.fill();
   x.strokeStyle = 'rgba(255,255,255,0.35)'; x.lineWidth = 3; x.stroke();
-  x.fillStyle = placing ? '#ffd98a' : '#d7e3ea';
-  x.font = 'bold 44px "Noto Sans TC","PingFang TC",sans-serif';
   x.textAlign = 'center'; x.textBaseline = 'middle';
-  x.fillText(hintText(), 576, 48);
+  x.fillStyle = placing ? '#ffd98a' : '#d7e3ea';
+  x.font = 'bold 42px "Noto Sans TC","PingFang TC",sans-serif';
+  x.fillText(hintText(), 640, 44);
+  x.font = '31px "Noto Sans TC","PingFang TC",sans-serif';
+  x.fillStyle = '#e8f2f8';
+  x.fillText(gestureDiag.line1, 640, 102);
+  x.fillStyle = gestureDiag.warn ? '#ffb3a0' : '#bcd2df';
+  x.fillText(gestureDiag.line2, 640, 148);
+  x.fillStyle = '#ffd98a';
+  x.fillText(gestureDiag.line3, 640, 194);
   panelBgTex.needsUpdate = true;
 }
-['place','wire','lift','art','reset'].forEach(function(action, i){
+['place','wire','lift','art','fire','reset'].forEach(function(action, i){
   var c = document.createElement('canvas'); c.width = 380; c.height = 132;
   var tex = new THREE.CanvasTexture(c);
   tex.anisotropy = MAX_ANISO; tex.colorSpace = THREE.SRGBColorSpace;
-  var btn = new THREE.Mesh(new THREE.PlaneGeometry(0.122, 0.0434),
+  var btn = new THREE.Mesh(new THREE.PlaneGeometry(0.112, 0.0389),
     new THREE.MeshBasicMaterial({ map:tex, transparent:true, depthWrite:false }));
-  btn.position.set(-0.27 + i*0.135, -0.026, 0.003);
+  btn.position.set(-0.3125 + i*0.125, -0.062, 0.003);
   btn.renderOrder = 31;
   btn.userData.action = action;
   btn.userData.canvas = c;
@@ -6612,6 +6630,9 @@ function doAction(action){
   } else if (action === 'art'){
     if (placing) setStatus('放置模式中：先捏合確認位置，或按「取消放置」。');
     else setArt(!artOn);
+  } else if (action === 'fire'){
+    if (placing) setStatus('放置模式中：先捏合確認位置，再開砲。');
+    else if (fireMainGuns('panel')) diagGesture('面板按鈕開砲');
   } else if (action === 'reset'){
     resetAll();
     return; // resetAll already refreshed
@@ -6850,7 +6871,7 @@ function fireTurret(tur){
 function fireMainGuns(source){
   var now = performance.now();
   if (placing){
-    setStatus('放置模式中：先捏合確認位置，再彈手指開砲。');
+    setStatus('放置模式中：先捏合確認位置，再往前揮手開砲。');
     return false;
   }
   if (now < nextFireAt) return false;                 // salvo cooldown
@@ -7105,12 +7126,15 @@ function updateXRInteraction(){
 }
 
 
-// ----- hand gestures: palms up/down lift & lower, finger snap fires -----
-// Joint poses come from three.js hand spaces (renderer.xr.getHand).
-// Palm direction: normal of the wrist / index-metacarpal /
-// pinky-metacarpal triangle, signed by handedness, dotted with world up.
-// Snap: thumb tip and middle-finger tip pressed together, then separating
-// fast (the pinch gesture uses the index finger, so the two stay apart).
+// ----- hand gestures: wave forward fires, palm-hold lifts/lowers, snap backup -----
+// Joint poses come from three.js hand spaces (renderer.xr.getHand); joint
+// positions are in reference-space coordinates, same frame as the head pose.
+// Palm direction: normal of the wrist / index-metacarpal / pinky-metacarpal
+// triangle. (index-wrist) x (pinky-wrist) points palm-ward for the RIGHT
+// hand and back-of-hand-ward for the LEFT, so the left hand's normal is
+// flipped -- getting this sign wrong swaps palms-up and palms-down.
+// Only wrist + metacarpals are required for a hand to count as tracked;
+// fingertips are optional (Quest drops them mid-gesture), snap needs them.
 var xrHands = [];
 for (var hi = 0; hi < 2; hi++){
   (function(hand){
@@ -7125,47 +7149,139 @@ for (var hi = 0; hi < 2; hi++){
   })(renderer.xr.getHand(hi));
 }
 function makeHandSample(){
-  return { valid:false, palmY:0, wristY:0, pinchD:9, snapD:9,
+  return { valid:false, tipsValid:false, palmKnown:false, handedness:null,
+    palmY:0, palmFwd:0, wristY:0, pinchD:9, snapD:9, openD:0,
+    speed:0, fwdSpeed:0, fwdDisp:0, front:0,
+    palmNormal:new THREE.Vector3(), rawNormal:new THREE.Vector3(),
     center:new THREE.Vector3(), wrist:new THREE.Vector3(),
     thumb:new THREE.Vector3(), index:new THREE.Vector3(), middle:new THREE.Vector3() };
 }
 var handSamples = [makeHandSample(), makeHandSample()];
 var _hvA = new THREE.Vector3(), _hvB = new THREE.Vector3(), _hvN = new THREE.Vector3();
+var _fwdAxis = new THREE.Vector3(0, 0, -1);   // head forward, horizontal
+var gestureStatus = '尚未進入 MR';
+var lastGestureText = '(尚無)';
+var waveCooldownUntil = 0, palmCooldownUntil = 0, gestureArmAt = 0;
+var wasPresenting = false, diagThrottleAt = 0;
+var waveTrail = [[], []];   // recent hand-center positions, for wave velocity
+var WAVE_FWD_SPEED = 0.70;  // m/s away from the head
+var WAVE_DISP = 0.12;       // m of forward travel inside the trail window
+var PALM_COS = 0.5;         // |palm normal . up| beyond this = up / down
+var PALM_HOLD_MS = 400;
+
 function jointPos(hand, name, out){
   var j = hand.joints && hand.joints[name];
   if (!j || !j.visible) return false;
   out.copy(j.position);
   return true;
 }
+function applyPalmSign(s){
+  var sign = s.handedness === 'right' ? 1 : s.handedness === 'left' ? -1 : 0;
+  s.palmKnown = sign !== 0 && s.rawNormal.lengthSq() > 0.5;
+  if (s.palmKnown) s.palmNormal.copy(s.rawNormal).multiplyScalar(sign);
+  else s.palmNormal.set(0, 0, 0);
+  s.palmY = s.palmNormal.y;
+}
 function readHand(hand, s){
-  s.valid = false;
+  s.valid = false; s.tipsValid = false;
+  s.handedness = hand.userData.handedness || null;
   var indexMeta = _hvA, pinkyMeta = _hvB;
   if (!jointPos(hand, 'wrist', s.wrist)) return;
-  if (!jointPos(hand, 'thumb-tip', s.thumb)) return;
-  if (!jointPos(hand, 'index-finger-tip', s.index)) return;
-  if (!jointPos(hand, 'middle-finger-tip', s.middle)) return;
   if (!jointPos(hand, 'index-finger-metacarpal', indexMeta)) return;
   if (!jointPos(hand, 'pinky-finger-metacarpal', pinkyMeta)) return;
   if (!jointPos(hand, 'middle-finger-metacarpal', s.center)) return;
-  s.pinchD = s.thumb.distanceTo(s.index);
-  s.snapD = s.thumb.distanceTo(s.middle);
+  var hasThumb = jointPos(hand, 'thumb-tip', s.thumb);
+  var hasIndex = jointPos(hand, 'index-finger-tip', s.index);
+  var hasMiddle = jointPos(hand, 'middle-finger-tip', s.middle);
+  s.tipsValid = hasThumb && hasIndex && hasMiddle;
+  s.pinchD = (hasThumb && hasIndex) ? s.thumb.distanceTo(s.index) : 9;
+  s.snapD = (hasThumb && hasMiddle) ? s.thumb.distanceTo(s.middle) : 9;
+  s.openD = hasIndex ? s.index.distanceTo(s.wrist) : 0;
   s.wristY = (s.wrist.y + s.center.y) / 2;
-  // palm normal from the metacarpal triangle; the cross-product sign
-  // flips between hands, so handedness decides which way is "palm"
   var ax = indexMeta.x - s.wrist.x, ay = indexMeta.y - s.wrist.y, az = indexMeta.z - s.wrist.z;
   var bx = pinkyMeta.x - s.wrist.x, by = pinkyMeta.y - s.wrist.y, bz = pinkyMeta.z - s.wrist.z;
   _hvN.set(ay*bz - az*by, az*bx - ax*bz, ax*by - ay*bx);
   var len = _hvN.length();
-  var sign = hand.userData.handedness === 'right' ? 1 :
-             hand.userData.handedness === 'left' ? -1 : 0;
-  s.palmY = (len > 0.000001 && sign !== 0) ? sign * _hvN.y / len : 0;
+  if (len > 0.000001) s.rawNormal.copy(_hvN).multiplyScalar(1/len);
+  else s.rawNormal.set(0, 0, 0);
+  applyPalmSign(s);
   s.valid = true;
 }
+// The 'connected' event can be missed if a source was already live, and
+// getHand(i) order is input-source order, not left/right. Backfill
+// handedness from the session, then from which side of the head a hand is.
+function fixHandedness(){
+  var sources = (activeSession && activeSession.inputSources) || [];
+  for (var i = 0; i < 2; i++){
+    var s = handSamples[i];
+    if (!s.handedness && sources[i] && sources[i].hand && sources[i].handedness){
+      s.handedness = sources[i].handedness;
+      xrHands[i].userData.handedness = s.handedness;
+      applyPalmSign(s);
+    }
+  }
+  var a = handSamples[0], b = handSamples[1];
+  if (a.valid && b.valid && (!a.handedness || !b.handedness)){
+    if (a.handedness && !b.handedness) b.handedness = a.handedness === 'left' ? 'right' : 'left';
+    else if (b.handedness && !a.handedness) a.handedness = b.handedness === 'left' ? 'right' : 'left';
+    else if (!a.handedness && !b.handedness){
+      // right axis = forward x up
+      var rx = -_fwdAxis.z, rz = _fwdAxis.x;
+      var sideA = (a.center.x - _headPos.x)*rx + (a.center.z - _headPos.z)*rz;
+      var sideB = (b.center.x - _headPos.x)*rx + (b.center.z - _headPos.z)*rz;
+      a.handedness = sideA <= sideB ? 'left' : 'right';
+      b.handedness = sideA <= sideB ? 'right' : 'left';
+    }
+    applyPalmSign(a); applyPalmSign(b);
+  }
+}
+function updateTrail(i, s, now){
+  var tr = waveTrail[i];
+  if (!s.valid){
+    tr.length = 0;
+    s.speed = s.fwdSpeed = s.fwdDisp = s.front = s.palmFwd = 0;
+    return;
+  }
+  var last = tr[tr.length - 1];
+  if (last && now - last.t > 140){ tr.length = 0; last = null; }  // tracking gap
+  if (!last || now - last.t >= 16)
+    tr.push({ t:now, x:s.center.x, y:s.center.y, z:s.center.z });
+  while (tr.length && now - tr[0].t > 520) tr.shift();
+  // velocity against the sample ~140ms ago (smoothed, not frame-to-frame)
+  var ref = null;
+  for (var k = tr.length - 1; k >= 0; k--){
+    if (now - tr[k].t >= 110){ ref = tr[k]; break; }
+  }
+  if (!ref && tr.length > 1 && now - tr[0].t >= 70) ref = tr[0];
+  if (ref){
+    var dt = (now - ref.t) / 1000;
+    var vx = (s.center.x - ref.x)/dt, vy = (s.center.y - ref.y)/dt,
+        vz = (s.center.z - ref.z)/dt;
+    s.speed = Math.hypot(vx, vy, vz);
+    s.fwdSpeed = vx*_fwdAxis.x + vz*_fwdAxis.z;
+  } else {
+    s.speed = s.fwdSpeed = 0;
+  }
+  var sNow = s.center.x*_fwdAxis.x + s.center.z*_fwdAxis.z, sMin = sNow;
+  for (var m = 0; m < tr.length; m++){
+    if (now - tr[m].t > 430) continue;
+    var sp = tr[m].x*_fwdAxis.x + tr[m].z*_fwdAxis.z;
+    if (sp < sMin) sMin = sp;
+  }
+  s.fwdDisp = sNow - sMin;
+  s.front = (s.center.x - _headPos.x)*_fwdAxis.x + (s.center.z - _headPos.z)*_fwdAxis.z;
+  s.palmFwd = s.palmNormal.x*_fwdAxis.x + s.palmNormal.z*_fwdAxis.z;
+}
 function diagGesture(text){
-  diag.gesture = text;
+  var d = new Date();
+  function pad(n){ return (n < 10 ? '0' : '') + n; }
+  lastGestureText = text + ' ' + pad(d.getHours()) + ':' + pad(d.getMinutes()) + ':' + pad(d.getSeconds());
+  diag.gesture = lastGestureText;
+  updateGestureDiag(performance.now(), true);
   renderDiag();
 }
-// finger snap, per hand
+// finger snap (backup): thumb pressed to middle finger, then separating.
+// Thresholds are deliberately loose; the forward wave is the main trigger.
 var snapState = [
   { armedAt:0, minD:9, prevD:-1, prevT:0 },
   { armedAt:0, minD:9, prevD:-1, prevT:0 }
@@ -7173,73 +7289,180 @@ var snapState = [
 function updateSnap(i, s, now){
   var st = snapState[i];
   var dt = (now - st.prevT) / 1000;
-  var rate = (st.prevD >= 0 && dt > 0.001) ? (s.snapD - st.prevD) / dt : 0;
-  st.prevD = s.snapD; st.prevT = now;
-  if (!s.valid || placing || active.size > 0){ st.armedAt = 0; return; }
+  var rate = (st.prevD >= 0 && dt > 0.001 && s.tipsValid) ? (s.snapD - st.prevD) / dt : 0;
+  if (s.tipsValid){ st.prevD = s.snapD; st.prevT = now; }
+  if (!s.valid || !s.tipsValid || placing || active.size > 0 || uiCtrls.size > 0 ||
+      now < gestureArmAt || now < waveCooldownUntil){ st.armedAt = 0; return; }
   if (!st.armedAt){
-    // thumb pressed to middle finger, index extended away (not a pinch)
-    if (s.snapD < 0.034 && s.pinchD > 0.045){
+    if (s.snapD < 0.045 && s.pinchD > 0.035){
       st.armedAt = now; st.minD = s.snapD;
     }
     return;
   }
   if (s.snapD < st.minD) st.minD = s.snapD;
-  if (now - st.armedAt > 550 || s.snapD > 0.085){ st.armedAt = 0; return; }
+  if (now - st.armedAt > 800 || s.snapD > 0.11){ st.armedAt = 0; return; }
   var opened = s.snapD - st.minD;
-  if (s.snapD > 0.052 && s.pinchD > 0.028 &&
-      ((rate > 0.42 && opened > 0.018) || opened > 0.034)){
+  if (s.snapD > 0.058 && s.pinchD > 0.024 &&
+      ((rate > 0.30 && opened > 0.014) || opened > 0.028)){
     st.armedAt = 0;
+    waveCooldownUntil = now + 1500;
     if (fireMainGuns('snap')) diagGesture('彈手指開砲');
   }
 }
-// two palms up + raise = lift; two palms down + press down = lower
-var palmCand = { dir:0, startY:0, startAt:0 };
-var palmCooldownUntil = 0;
-function updateGestures(now){
-  if (!renderer.xr.isPresenting){
-    palmCand.dir = 0;
+// main trigger: one hand waved / pushed forward, away from the head.
+// Pinching (drag/scale), pointing at the panel, and a palm facing back at
+// the face are excluded; speed + forward travel + direction dominance keep
+// ordinary hand movement from firing the guns.
+function updateWave(i, s, now){
+  if (now < waveCooldownUntil || now < gestureArmAt || placing ||
+      active.size > 0 || uiCtrls.size > 0 || hoveredAction) return false;
+  if (!s.valid || s.pinchD < 0.035 || s.front < 0.02) return false;
+  if (s.center.y < _headPos.y - 0.75) return false;
+  if (s.palmKnown && s.palmFwd < -0.35) return false;
+  var tr = waveTrail[i];
+  if (!tr.length || now - tr[0].t < 180) return false;   // no teleport triggers
+  if (s.fwdSpeed > WAVE_FWD_SPEED && s.speed > 0.75 &&
+      s.fwdSpeed > 0.60 * s.speed && s.fwdDisp > WAVE_DISP){
+    waveCooldownUntil = now + 1500;
     snapState[0].armedAt = snapState[1].armedAt = 0;
-    return;
+    var who = s.handedness === 'left' ? '左手' : s.handedness === 'right' ? '右手' : '單手';
+    if (fireMainGuns('wave')) diagGesture(who + '往前揮出開砲');
+    return true;
   }
-  readHand(xrHands[0], handSamples[0]);
-  readHand(xrHands[1], handSamples[1]);
-  updateSnap(0, handSamples[0], now);
-  updateSnap(1, handSamples[1], now);
+  return false;
+}
+// lift / lower: both palms up (or down), held still-ish for ~0.4s.
+// No travel distance required any more; hands must be up in front of the
+// chest so palms-down hands resting on a lap or desk do not lower the ship.
+var palmCand = { dir:0, startAt:0, lastGoodAt:0 };
+function updatePalmHold(now){
   var a = handSamples[0], b = handSamples[1];
-  var bothReady = a.valid && b.valid && !placing &&
-    active.size === 0 && uiCtrls.size === 0 &&
-    a.pinchD > 0.04 && b.pinchD > 0.04 &&          // not pinch-scaling
-    a.center.distanceTo(b.center) > 0.16 &&        // a deliberate two-hand pose
-    now > palmCooldownUntil;
-  if (!bothReady){ palmCand.dir = 0; return; }
-  var dir = (a.palmY > 0.55 && b.palmY > 0.55) ? 1 :
-            (a.palmY < -0.55 && b.palmY < -0.55) ? -1 : 0;
-  // only act when the state actually needs to change
-  if (dir === 0 || (dir > 0 && lifted) || (dir < 0 && !lifted)){
+  if (placing || active.size > 0 || uiCtrls.size > 0 || now < gestureArmAt){
     palmCand.dir = 0;
     return;
   }
   var avgY = (a.wristY + b.wristY) / 2;
-  if (palmCand.dir !== dir){
-    palmCand.dir = dir; palmCand.startY = avgY; palmCand.startAt = now;
-    return;
-  }
-  if (now - palmCand.startAt < 180){ palmCand.startY = avgY; return; }  // settle
-  var held = now - palmCand.startAt - 180;
-  var moved = dir > 0 ? avgY - palmCand.startY : palmCand.startY - avgY;
-  headPose();
-  var raisedHigh = avgY > _headPos.y - 0.18;
-  var trigger = (moved > 0.11 && held < 1400) ||
-                (dir > 0 && held > 850 && raisedHigh);  // or hold palms up, raised
-  if (trigger){
+  var bothReady = a.valid && b.valid && a.palmKnown && b.palmKnown &&
+    a.pinchD > 0.032 && b.pinchD > 0.032 &&
+    (a.openD === 0 || a.openD > 0.065) && (b.openD === 0 || b.openD > 0.065) &&
+    a.center.distanceTo(b.center) > 0.10 &&
+    a.front > 0.10 && b.front > 0.10 &&
+    avgY > _headPos.y - 0.48 && a.wristY > _headPos.y - 0.58 && b.wristY > _headPos.y - 0.58 &&
+    now > palmCooldownUntil;
+  if (!bothReady){ palmCand.dir = 0; return; }
+  var dir = (a.palmY > PALM_COS && b.palmY > PALM_COS) ? 1 :
+            (a.palmY < -PALM_COS && b.palmY < -PALM_COS) ? -1 : 0;
+  if (dir === 0){
+    // brief dip below threshold (tracking wobble) does not restart the hold
+    if (palmCand.dir !== 0 && now - palmCand.lastGoodAt < 160 &&
+        a.palmY * palmCand.dir > 0.35 && b.palmY * palmCand.dir > 0.35) return;
     palmCand.dir = 0;
-    palmCooldownUntil = now + 2200;   // returning hands to rest must not re-trigger
-    setLifted(dir > 0);
-    setPanelMsg(dir > 0 ? '雙掌舉起：船體升起' : '雙掌放下：船體放回海面', 1500);
-    diagGesture(dir > 0 ? '雙手掌心朝上舉起升船' : '雙手掌心朝下放下放船');
     return;
   }
-  if (held > 1700){ palmCand.startY = avgY; palmCand.startAt = now; }
+  if ((dir > 0 && lifted) || (dir < 0 && !lifted)){ palmCand.dir = 0; return; }
+  if (palmCand.dir !== dir){ palmCand.dir = dir; palmCand.startAt = now; }
+  palmCand.lastGoodAt = now;
+  if (now - palmCand.startAt >= PALM_HOLD_MS){
+    palmCand.dir = 0;
+    palmCooldownUntil = now + 1800;
+    setLifted(dir > 0);
+    setPanelMsg(dir > 0 ? '雙掌朝上停留：船體升起' : '雙掌朝下停留：船體放回海面', 1500);
+    diagGesture(dir > 0 ? '雙掌朝上停留升船' : '雙掌朝下停留降船');
+  }
+}
+function handDiagText(label, s){
+  if (!s || !s.valid) return label + '✗未追蹤';
+  function fmt(v){ return (v >= 0 ? '+' : '') + v.toFixed(2); }
+  var palm = !s.palmKnown ? '掌?' :
+    s.palmY > PALM_COS ? '掌上' : s.palmY < -PALM_COS ? '掌下' :
+    s.palmFwd > PALM_COS ? '掌前' : s.palmFwd < -PALM_COS ? '掌後' : '掌側';
+  return label + '✓ ' + palm + ' Y' + fmt(s.palmY) + ' 前' + fmt(s.palmFwd) +
+    ' 前速' + fmt(s.fwdSpeed) + ' 距' + s.fwdDisp.toFixed(2);
+}
+function updateGestureDiag(now, force){
+  if (!force && now - diagThrottleAt < 200) return;
+  diagThrottleAt = now;
+  var sources = (activeSession && activeSession.inputSources) || [];
+  var handSrc = 0, ctrlSrc = 0;
+  for (var i = 0; i < sources.length; i++){
+    if (sources[i].hand) handSrc++; else ctrlSrc++;
+  }
+  var left = null, right = null;
+  handSamples.forEach(function(s){
+    if (s.handedness === 'left') left = s;
+    else if (s.handedness === 'right') right = s;
+  });
+  var line1, line2, warn = false;
+  if (!renderer.xr.isPresenting){
+    line1 = '手勢診斷：尚未進入 MR';
+    line2 = '往前揮手開砲・雙掌朝上停留升船・朝下停留降船';
+  } else {
+    line1 = handDiagText('左手', left || handSamples[0]) + '｜' +
+            handDiagText('右手', right || handSamples[1]);
+    var ht = sessionHandTracking === true ? 'hand-tracking已啟用' :
+             sessionHandTracking === false ? '⚠hand-tracking未啟用，手勢不會反應' :
+             'hand-tracking狀態未知';
+    if (sessionHandTracking === false) warn = true;
+    if (sessionHandTracking !== false && handSrc === 0){
+      ht += '，但無手部輸入源（把手舉到視野前）';
+      warn = true;
+    }
+    line2 = ht + ' 輸入源 手' + handSrc + '・控' + ctrlSrc + '｜' + gestureStatus;
+  }
+  var line3 = '最近手勢：' + lastGestureText;
+  if (line1 !== gestureDiag.line1 || line2 !== gestureDiag.line2 ||
+      line3 !== gestureDiag.line3 || warn !== gestureDiag.warn){
+    gestureDiag.line1 = line1; gestureDiag.line2 = line2;
+    gestureDiag.line3 = line3; gestureDiag.warn = warn;
+    if (renderer.xr.isPresenting) drawPanelBg();
+    renderDiag();
+  }
+}
+function updateGestures(now){
+  if (!renderer.xr.isPresenting){
+    if (wasPresenting){
+      wasPresenting = false;
+      palmCand.dir = 0;
+      snapState[0].armedAt = snapState[1].armedAt = 0;
+      waveTrail[0].length = waveTrail[1].length = 0;
+      gestureStatus = '尚未進入 MR';
+      updateGestureDiag(now, true);
+    }
+    return;
+  }
+  if (!wasPresenting){
+    wasPresenting = true;
+    gestureArmAt = now + 700;   // settling into the headset must not fire
+    waveTrail[0].length = waveTrail[1].length = 0;
+  }
+  headPose();
+  var fl = Math.hypot(_headDir.x, _headDir.z);
+  if (fl > 0.2) _fwdAxis.set(_headDir.x/fl, 0, _headDir.z/fl);
+  readHand(xrHands[0], handSamples[0]);
+  readHand(xrHands[1], handSamples[1]);
+  fixHandedness();
+  updateTrail(0, handSamples[0], now);
+  updateTrail(1, handSamples[1], now);
+  updateSnap(0, handSamples[0], now);
+  updateSnap(1, handSamples[1], now);
+  updateWave(0, handSamples[0], now);
+  updateWave(1, handSamples[1], now);
+  updatePalmHold(now);
+  // one-line status for the panel diagnostics
+  var a = handSamples[0], b = handSamples[1];
+  if (placing) gestureStatus = '放置模式中，手勢暫停';
+  else if (active.size > 0 || uiCtrls.size > 0) gestureStatus = '捏合中，手勢暫停';
+  else if (palmCand.dir !== 0)
+    gestureStatus = (palmCand.dir > 0 ? '雙掌朝上停留 ' : '雙掌朝下停留 ') +
+      Math.min(0.4, (now - palmCand.startAt)/1000).toFixed(1) + '/0.4秒';
+  else if (a.valid && b.valid && a.palmY > PALM_COS && b.palmY > PALM_COS && lifted)
+    gestureStatus = '雙掌朝上（船已升起）';
+  else if (a.valid && b.valid && a.palmY < -PALM_COS && b.palmY < -PALM_COS && !lifted)
+    gestureStatus = '雙掌朝下（船在海面，朝上停留升船）';
+  else if (now < waveCooldownUntil)
+    gestureStatus = '開砲冷卻 ' + ((waveCooldownUntil - now)/1000).toFixed(1) + '秒';
+  else gestureStatus = '揮手門檻 前速>' + WAVE_FWD_SPEED.toFixed(2) + ' 距>' + WAVE_DISP.toFixed(2);
+  updateGestureDiag(now, false);
 }
 
 // mouse / touch preview
@@ -7324,6 +7547,10 @@ function renderDiag(){
     'immersive-ar 支援: ' + supportText(support['immersive-ar']),
     'immersive-vr 支援: ' + supportText(support['immersive-vr']),
     '工作階段: ' + diag.session,
+    'hand-tracking: ' + (sessionHandTracking === true ? '已啟用' :
+      sessionHandTracking === false ? '未啟用 ← 手勢不會反應' : '未知／尚未啟動'),
+    '手勢即時: ' + gestureDiag.line1,
+    '手勢狀態: ' + gestureDiag.line2,
     '最近手勢: ' + diag.gesture,
     '最近錯誤: ' + diag.lastError
   ];
@@ -7370,24 +7597,37 @@ document.getElementById('copyDiag').addEventListener('click', function(){
 var sessionMode = null;
 var activeSession = null;
 function buildAttempts(){
-  // When a mode is known to be supported, ask for the full feature set
-  // first (local-floor + hand-tracking, so pinch gestures keep working)
-  // and degrade step by step to the bare request, so one feature can
-  // never sink the whole launch. When support is unknown or already
-  // ruled out (the iframe-permission case), probe once with the most
-  // minimal request to capture the real error for the diagnostics.
-  var ladder = [['local-floor', 'hand-tracking'], ['local-floor'], []];
+  // hand-tracking is REQUIRED on the first attempt: as a mere optional
+  // feature a browser may silently drop it, leaving a session where pinch
+  // rays work but every hand gesture is dead. If the device truly has no
+  // hand tracking that attempt rejects and the ladder degrades step by
+  // step (optional hand-tracking, then bare) so controllers still work.
+  // Support-unknown (preflight not resolved yet) also gets the full
+  // ladder -- a bare probe session would start without hand tracking.
+  var ladder = [
+    { required:['hand-tracking'], optional:['local-floor'] },
+    { required:[], optional:['local-floor', 'hand-tracking'] },
+    { required:[], optional:['local-floor'] },
+    { required:[], optional:[] }
+  ];
   var attempts = [];
-  function add(mode, sets){ sets.forEach(function(f){ attempts.push({ mode: mode, features: f }); }); }
+  function add(mode, sets){
+    sets.forEach(function(f){
+      attempts.push({ mode:mode, required:f.required, optional:f.optional });
+    });
+  }
   if (support['immersive-ar'] === true){
     add('immersive-ar', ladder);
-    add('immersive-vr', [[]]);
+    add('immersive-vr', [ladder[3]]);
   } else if (support['immersive-vr'] === true){
-    if (support['immersive-ar'] === null) add('immersive-ar', [[]]);
+    if (support['immersive-ar'] === null) add('immersive-ar', ladder);
     add('immersive-vr', ladder);
+  } else if (support['immersive-ar'] === null || support['immersive-vr'] === null){
+    add('immersive-ar', ladder);
+    add('immersive-vr', [ladder[1], ladder[3]]);
   } else {
-    add('immersive-ar', [[]]);
-    add('immersive-vr', [[]]);
+    add('immersive-ar', [ladder[3]]);
+    add('immersive-vr', [ladder[3]]);
   }
   return attempts;
 }
@@ -7418,8 +7658,10 @@ function startXR(){
   function tryNext(){
     if (i >= attempts.length){ failAll(); return; }
     var a = attempts[i++];
-    var label = a.mode + ' [' + (a.features.join(',') || '無 optionalFeatures') + ']';
-    var opts = a.features.length ? { optionalFeatures: a.features } : {};
+    var label = a.mode + ' req[' + a.required.join(',') + '] opt[' + a.optional.join(',') + ']';
+    var opts = {};
+    if (a.required.length) opts.requiredFeatures = a.required;
+    if (a.optional.length) opts.optionalFeatures = a.optional;
     var req;
     try {
       req = navigator.xr.requestSession(a.mode, opts);
@@ -7431,7 +7673,9 @@ function startXR(){
       // Pick the reference space the session actually granted; asking
       // three.js for local-floor when it was not granted rejects inside
       // setSession and used to poison every later attempt.
-      var enabled = session.enabledFeatures || a.features;
+      var enabled = session.enabledFeatures || a.required.concat(a.optional);
+      sessionHandTracking = session.enabledFeatures
+        ? session.enabledFeatures.indexOf('hand-tracking') !== -1 : null;
       var useFloor = enabled.indexOf('local-floor') !== -1;
       var ref = useFloor ? 'local-floor' : 'local';
       renderer.xr.setReferenceSpaceType(ref);
@@ -7442,10 +7686,14 @@ function startXR(){
       root.position.set(0, xrFloorY + 0.78, -0.95);
       backdrop.visible = table.visible = (a.mode !== 'immersive-ar');
       scene.background = (a.mode === 'immersive-ar') ? null : new THREE.Color(0x9fc3d8);
+      session.addEventListener('inputsourceschange', function(){
+        updateGestureDiag(performance.now(), true);
+      });
       session.addEventListener('end', function(){
         if (activeSession !== session) return; // a failed attempt we ended ourselves
         activeSession = null;
         sessionMode = null;
+        sessionHandTracking = null;
         diag.session = '(已離開)';
         renderDiag();
         if (placing) cancelPlacement(false);
@@ -7460,13 +7708,17 @@ function startXR(){
       });
       renderer.xr.setSession(session).then(function(){
         diag.attempts.push(label + ' → 成功 (ref=' + ref + ')');
-        diag.session = a.mode + ', ref=' + ref + ', enabled=[' + enabled.join(',') + ']';
+        diag.session = a.mode + ', ref=' + ref + ', enabled=[' + enabled.join(',') + ']' +
+          (session.enabledFeatures ? '' : ' (enabledFeatures 未提供)');
         diag.lastError = '(尚無)';
         renderDiag();
-        var handNote = enabled.indexOf('hand-tracking') === -1
-          ? '（此工作階段未啟用 hand-tracking，請改用控制器扳機拖曳。）' : '';
+        var handNote = sessionHandTracking === false
+          ? '（警告：此工作階段未啟用 hand-tracking，手勢不會反應，請改用控制器扳機與面板按鈕。）'
+          : sessionHandTracking === null
+          ? '（hand-tracking 狀態未知，面板診斷會顯示手部追蹤情形。）' : '';
+        updateGestureDiag(performance.now(), true);
         setStatus((a.mode === 'immersive-ar'
-          ? 'MR 已啟動：單手捏住拖曳旋轉，雙手捏住拉開放大；雙手掌心朝上舉起升船、朝下放下，彈手指主炮開砲。視野下方有浮動面板，可以重新定位、切換船框模式、升起船體看船底，還能展示大學作品。'
+          ? 'MR 已啟動：單手捏住拖曳旋轉，雙手捏住拉開放大；單手往前揮出開砲，雙手掌心朝上停留升船、朝下停留放回海面。視野下方有浮動面板（含開砲按鈕與手勢即時診斷），可以重新定位、切換船框模式、升起船體看船底，還能展示大學作品。'
           : '此裝置未提供透視，已用 VR 模式開啟；操作方式相同，浮動面板在視野下方。') + handNote);
       }, function(err){
         // Session exists but three.js could not start on it: end it
@@ -7476,6 +7728,7 @@ function startXR(){
         renderDiag();
         if (activeSession === session) activeSession = null;
         sessionMode = null;
+        sessionHandTracking = null;
         backdrop.visible = table.visible = true;
         scene.background = null;
         root.position.set(0, 0.78, -0.95);
