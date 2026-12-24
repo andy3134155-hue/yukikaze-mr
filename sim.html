@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>雪風控制模擬器 v4.5</title>
+<title>雪風控制模擬器 v4.6</title>
 <style>
   * { box-sizing: border-box; }
   html, body { margin:0; height:100%; overflow:hidden; background:#10151c;
@@ -37,8 +37,6 @@
   #armHud .fill { height:100%; width:0%; background:#ffb450; border-radius:5px; transition:width .08s linear; }
   #armHud.armed { background:rgba(120,40,16,.88); border-color:#ffb08a; }
   #armHud.armed .fill { background:#ff7a3c; }
-  #orbitHud { top:150px; left:50%; transform:translateX(-50%); font-size:17px; font-weight:700;
-    background:rgba(20,70,90,.88); border-color:#7fe3f2; display:none; z-index:8; }
   @media (max-width:760px){ #help{display:none;} #title{font-size:16px;} }
 </style>
 <script type="importmap">
@@ -50,12 +48,11 @@
 <canvas id="scene"></canvas>
 <canvas id="landmarks"></canvas>
 
-<div class="panel" id="title">雪風控制模擬器 v4.5
+<div class="panel" id="title">雪風控制模擬器 v4.6
   <small>1940 就役初期・雙手控制定義測試（電腦視訊版）</small>
 </div>
 <div class="panel" id="status">正在啟動視訊與手部追蹤…</div>
 <div class="panel" id="err"></div>
-<div class="panel" id="orbitHud">迴轉模式：右手繞圈轉船</div>
 <div class="panel" id="armHud"><span id="armText"></span><div class="bar"><div class="fill" id="armFill"></div></div></div>
 
 <div class="panel" id="controls">
@@ -71,14 +68,14 @@
 
 <div class="panel" id="help">
   <b>單手捏合</b>（拇指＋食指）左右拖＝轉向，上下拖＝升降／俯仰；<b>捏住往鏡頭推＝逆時針轉、往後拉＝順時針轉</b><br>
-  <b>左手握拳＝迴轉模式</b>：左手握拳時只能用<b>右手繞著左拳順時針／逆時針畫圈</b>轉船，其他操作鎖定<br>
-  <b>雙手都捏合＝拉長縮短</b>：拉開靠近＝縮放（主要），一起移動／轉連線只微調位置與轉向<br>
+  <b>雙手都捏合、左右拉伸＝放大縮小</b>：兩手拉開＝放大，靠攏＝縮小<br>
+  <b>雙手都捏合、一前一後＝旋轉</b>：<b>右手往前（靠近鏡頭）、左手往後</b>＝船逆時針轉；<b>左手往前、右手往後</b>＝順時針轉。維持前後差就會持續轉，雙手回到同一深度就停<br>
   <b>雙手一起往上＝抬高到定位</b>；<b>雙手一起往下＝放回去</b>（雙手分開、沒捏合時）<br>
   <b>舉手蓄勢開砲</b>：<b>右手舉高停住 1 秒</b>→右舷就緒，再<b>往前揮</b>＝右舷齊射；<b>左手</b>同理＝左舷。就緒後 3 秒內往前／往下揮才有效，沒蓄勢揮手不會開砲<br>
   <b>砲塔轉向</b>：舉手蓄勢時砲塔就慢慢轉向該舷；開砲後停在該舷，同手再舉＝原地蓄力連續開砲；換另一手舉起＝砲塔橫越轉到另一舷；<b>超過 5 秒沒動作砲塔回主位</b><br>
   <b>比中指＝防空機槍</b>：中指伸直、其他手指收起，停住約 0.18 秒觸發；比中指時掌心朝向鏡頭、手離鏡頭約 40–60cm<br>
   <b>拍手＝切換海面／展示架</b>：雙手在胸前快速拍合（沒捏合時）；拍不到可按右上藍色按鈕<br>
-  沒視訊時用滑鼠：拖曳＝單手；拖曳中按住 <b>Shift</b>（或右鍵拖曳）＝第二隻手；按住 <b>F</b>＋滑鼠繞畫面中心畫圈＝迴轉模式
+  沒視訊時用滑鼠：拖曳＝單手；拖曳中按住 <b>Shift</b>（或右鍵拖曳）＝雙手捏合，拉開靠攏＝縮放，拖曳中滾<b>滑鼠滾輪</b>＝模擬一前一後旋轉（往上滾右手往前、往下滾左手往前）
 </div>
 
 <div class="panel" id="diag">手部追蹤：—</div>
@@ -1822,12 +1819,39 @@ function armDiag(now){
   return '蓄勢 L:' + f('L') + ' R:' + f('R');
 }
 
-/* 握拳分類器：四指伸直比率都低（收起）。捏合時食指伸直比率高，
-   且呼叫端另以 !pinch 把關；張開／比 YA 至少兩指比率高，不成立。 */
-// [fist-classifier-start]
-function classifyFist(r){
-  return r.idx < 1.15 && r.mid < 1.15 && r.ring < 1.15 && r.pinky < 1.15;
+/* 雙手捏合操作 v4.6（取代太難轉的左手握拳繞圈）：
+   - 左右拉伸＝縮放：雙手距離變化，增益放大讓拉伸更有感，
+     單幀倍率夾限避免追蹤跳動造成暴衝；cur 的平滑插值負責順暢。
+   - 一前一後＝旋轉：以左右手尺寸比的對數 ln(sizeR/sizeL) 當深度差
+     （手越大＝越靠近鏡頭）。死區內不轉；超出死區後轉速與前後差成正比，
+     維持姿勢就持續轉、回到同一深度就停。
+     符號：右手往前（sizeR 較大）→ yaw 增加＝由上看逆時針、船頭往左扭；
+     左手往前 → yaw 減少＝順時針。兩者獨立計算，可同時拉伸＋旋轉。 */
+// [two-hand-manip-start]
+const TWO_HAND_SCALE_GAIN = 1.35;      // 拉伸距離變化 → 縮放的指數增益
+const TWO_HAND_DEPTH_DEADZONE = 0.07;  // ln(尺寸比) 死區（約 7% 尺寸差內不轉）
+const TWO_HAND_YAW_GAIN = 4.5;         // rad/秒 / 每單位超出死區的深度差
+const TWO_HAND_YAW_MAX = 1.6;          // 轉速上限 rad/秒（約 92°/秒）
+function twoHandManip(prevDist, dist, sizeL, sizeR, dtSec){
+  let scaleFactor = 1;
+  if (prevDist > .02 && dist > .02)
+    scaleFactor = Math.exp(Math.log(dist/prevDist) * TWO_HAND_SCALE_GAIN);
+  scaleFactor = Math.max(.90, Math.min(1.11, scaleFactor));
+  let depth = 0, yawRate = 0;
+  if (sizeL > .001 && sizeR > .001){
+    depth = Math.log(sizeR/sizeL);     // 正＝右手較前，負＝左手較前
+    const excess = Math.sign(depth) *
+      Math.max(0, Math.abs(depth) - TWO_HAND_DEPTH_DEADZONE);
+    yawRate = Math.max(-TWO_HAND_YAW_MAX,
+              Math.min(TWO_HAND_YAW_MAX, excess * TWO_HAND_YAW_GAIN));
+  }
+  const dt = Math.max(0, Math.min(dtSec || 0, .05));
+  return { scaleFactor, depth, yawRate, yawDelta:yawRate * dt };
 }
+// [two-hand-manip-end]
+let twoHandDiag = '—';   // 雙手捏合/尺寸比/前後差轉速診斷
+let lastGestureT = 0;
+
 /* 雙手上下分類器：hist 為 {t,cy,dist,pinch}，cy 為雙手中心平均 y。
    約 300ms 內平均上移 >0.10 且速度 >0.45 畫面高/秒 = up；
    下移同理 = down。過程中捏合或雙手太近（dist<0.28，防拍手）不成立。 */
@@ -1846,56 +1870,14 @@ function classifyBothHands(hist){
   if (dcy >  0.10 && vel >  0.45) return 'down';
   return null;
 }
-/* 螢幕座標（y 向下）角度差：正值 = 畫面上順時針。船 yaw 增加 = 由上看逆時針，
-   所以右手順時針畫圈 -> yaw 減少（船順時針迴轉），反之亦然。 */
-function orbitYawDelta(prevAngle, angle){
-  let da = angle - prevAngle;
-  while (da >  Math.PI) da -= Math.PI*2;
-  while (da < -Math.PI) da += Math.PI*2;
-  return -da;
-}
-// [fist-classifier-end]
-let fistSince = 0, orbitPrevAngle = null, orbitDiag = '—', liftDiag = '—';
+let liftDiag = '—';
 let bothHist = [], bothCooldownUntil = 0;
-let keyF = false;
-addEventListener('keydown', e=>{ if (e.key==='f' || e.key==='F') keyF = true; });
-addEventListener('keyup',   e=>{ if (e.key==='f' || e.key==='F'){ keyF = false; orbitPrevAngle = null; } });
 const LIFT_HEIGHT = 0.75;   // 雙手往上抬到的定位高度
 
 function applyGestures(pointers){
   const now0 = performance.now();
-  const hL0 = pointers.find(p=>p.id==='L'), hR0 = pointers.find(p=>p.id==='R');
-  const mouseOrbit = keyF && mouseHands.has('mouse1');
-  // 左手握拳（穩定 120ms）或按住 F+滑鼠 = 迴轉模式：只准右手繞圈轉船
-  if (hL0 && hL0.fist){ if (!fistSince) fistSince = now0; } else fistSince = 0;
-  const fistMode = mouseOrbit || (fistSince && now0 - fistSince >= 120);
-  document.getElementById('orbitHud').style.display = fistMode ? 'block' : 'none';
-  if (fistMode){
-    // 迴轉中心：左拳位置（滑鼠模式用畫面中心）。右手離中心太近時角度太吵，凍結。
-    const center = mouseOrbit ? { x:.5, y:.5 } : { x:hL0.cx, y:hL0.cy };
-    const hand = mouseOrbit ? mouseHands.get('mouse1')
-               : (hR0 && !hR0.pinch && hR0.cx != null) ? { x:hR0.cx, y:hR0.cy } : null;
-    if (hand){
-      const dx = hand.x-center.x, dy = hand.y-center.y, r = Math.hypot(dx,dy);
-      if (r > 0.08){
-        const ang = Math.atan2(dy,dx);
-        if (orbitPrevAngle != null){
-          const dyaw = orbitYawDelta(orbitPrevAngle, ang);
-          if (Math.abs(dyaw) > 0.002){
-            target.yaw += clamp(dyaw, -.12, .12) * 1.15;
-            orbitDiag = (dyaw<0?'順時針':'逆時針') + ' ' +
-                        Math.abs(dyaw*180/Math.PI).toFixed(1) + '°/幀';
-          }
-        }
-        orbitPrevAngle = ang;
-      } else orbitDiag = '右手離左拳太近';
-    } else { orbitPrevAngle = null; orbitDiag = '等右手（勿捏合）'; }
-    prevPinch = []; clapHist = []; bothHist = []; mfHold.clear();
-    armState.L.phase = 'idle'; armState.R.phase = 'idle';
-    updateArmHud(now0);
-    return;   // 其他操作全鎖定
-  }
-  orbitPrevAngle = null;
+  const frameDt = lastGestureT ? Math.min((now0-lastGestureT)/1000, .05) : 0;
+  lastGestureT = now0;
   const pinching = pointers.filter(p=>p.pinch);
   const snap = pinching.map(p=>({ id:p.id, x:p.x, y:p.y, handSize:p.handSize }));
   const prevById = new Map(prevPinch.map(p=>[p.id,p]));
@@ -1923,14 +1905,35 @@ function applyGestures(pointers){
              pinching.every(p=>prevById.has(p.id))){
     const [a,b] = pinching, pa = prevById.get(a.id), pb = prevById.get(b.id);
     const d0 = Math.hypot(pa.x-pb.x, pa.y-pb.y), d1 = Math.hypot(a.x-b.x, a.y-b.y);
-    if (d0 > .02) target.scale = clamp(target.scale * (d1/d0), .45, 2.3);
+    // 左/右手辨識（滑鼠 mouse1=左、mouse2=右），前後差方向才不會反
+    const left  = pinching.find(p=>p.id==='L' || p.id==='mouse1');
+    const right = pinching.find(p=>p.id==='R' || p.id==='mouse2');
+    const m = twoHandManip(d0, d1,
+      left  ? left.handSize  : null,
+      right ? right.handSize : null, frameDt);
+    // 左右拉伸＝放大縮小；一前一後＝旋轉；兩者獨立、互不打架
+    target.scale = clamp(target.scale * m.scaleFactor, .45, 2.3);
+    target.yaw += m.yawDelta;
     const mx = dead((a.x+b.x-pa.x-pb.x)/2), my = dead((a.y+b.y-pa.y-pb.y)/2);
-    target.x = clamp(target.x + mx*1.4, -1.7, 1.7);   // 縮放為主，平移只微調
-    target.z = clamp(target.z + my*1.4, -1.5, 1.5);
-    let da = Math.atan2(b.y-a.y, b.x-a.x) - Math.atan2(pb.y-pa.y, pb.x-pa.x);
-    while (da >  Math.PI) da -= Math.PI*2;
-    while (da < -Math.PI) da += Math.PI*2;
-    if (Math.abs(da) > .002) target.yaw -= da * 0.35;   // 轉向只微調
+    target.x = clamp(target.x + mx*1.0, -1.7, 1.7);   // 中點平移只微調
+    target.z = clamp(target.z + my*1.0, -1.5, 1.5);
+    const ratio = (left && right && left.handSize > .001 && right.handSize != null)
+      ? (right.handSize/left.handSize) : null;
+    twoHandDiag = '雙手捏合中 尺寸比R/L ' + (ratio==null?'—':ratio.toFixed(2)) +
+      ' 前後差' + (m.depth>=0?'+':'') + m.depth.toFixed(2) +
+      (Math.abs(m.yawRate) > .001
+        ? (m.yawRate>0?' 右手前·逆時針 ':' 左手前·順時針 ') +
+          Math.abs(m.yawRate*180/Math.PI).toFixed(0) + '°/秒'
+        : ' 同深度不轉') +
+      ' 縮放' + target.scale.toFixed(2) + '×';
+  } else if (pinching.length===2){
+    twoHandDiag = '雙手捏合中（等上一幀）縮放' + target.scale.toFixed(2) + '×';
+  } else {
+    const dL = pointers.find(p=>p.id==='L'), dR = pointers.find(p=>p.id==='R');
+    twoHandDiag = (dL && dR && dL.handSize > .001 && dR.handSize != null)
+      ? '未雙捏 尺寸比R/L ' + (dR.handSize/dL.handSize).toFixed(2) +
+        ' 縮放' + target.scale.toFixed(2) + '×'
+      : '未雙捏 縮放' + target.scale.toFixed(2) + '×';
   }
   prevPinch = snap;
 
@@ -2008,6 +2011,9 @@ function applyGestures(pointers){
 
 /* ============ 滑鼠模擬 ============ */
 let mouseDown = null;
+let mouseDepth = 0;   // 滑鼠模擬前後差 ln(sizeR/sizeL)：正=右手前、負=左手前
+const mouseSizeL = ()=>.10*Math.exp(-mouseDepth/2);
+const mouseSizeR = ()=>.10*Math.exp( mouseDepth/2);
 addEventListener('contextmenu', e=>e.preventDefault());
 addEventListener('pointerdown', e=>{
   if (e.target.closest('button')) return;
@@ -2015,13 +2021,22 @@ addEventListener('pointerdown', e=>{
   updateMouse(e);
 });
 addEventListener('pointermove', e=>{ if (mouseDown) updateMouse(e); });
-addEventListener('pointerup', ()=>{ mouseDown=null; mouseHands.clear(); });
+addEventListener('pointerup', ()=>{ mouseDown=null; mouseDepth=0; mouseHands.clear(); });
+// 雙手拖曳中滾輪＝模擬一前一後：往上滾右手往前（逆時針）、往下滾左手往前（順時針）
+addEventListener('wheel', e=>{
+  if (!mouseDown || mouseHands.size < 2) return;
+  e.preventDefault();
+  mouseDepth = clamp(mouseDepth - Math.sign(e.deltaY)*.09, -.6, .6);
+  const m1 = mouseHands.get('mouse1'), m2 = mouseHands.get('mouse2');
+  if (m1) m1.handSize = mouseSizeL();
+  if (m2) m2.handSize = mouseSizeR();
+}, { passive:false });
 function updateMouse(e){
   const x = e.clientX/innerWidth, y = e.clientY/innerHeight;
   if (mouseDown.right){
     if (!mouseHands.has('mouse1'))
-      mouseHands.set('mouse1',{ id:'mouse1', x, y, pinch:true, handSize:null });
-    mouseHands.set('mouse2',{ id:'mouse2', x, y, pinch:true, handSize:null });
+      mouseHands.set('mouse1',{ id:'mouse1', x, y, pinch:true, handSize:mouseSizeL() });
+    mouseHands.set('mouse2',{ id:'mouse2', x, y, pinch:true, handSize:mouseSizeR() });
     return;
   }
   if (e.shiftKey){
@@ -2029,10 +2044,10 @@ function updateMouse(e){
       const m1 = mouseHands.get('mouse1');
       mouseDown.anchor = m1 ? { x:m1.x, y:m1.y } : { x, y };
     }
-    mouseHands.set('mouse1',{ id:'mouse1', x:mouseDown.anchor.x, y:mouseDown.anchor.y, pinch:true, handSize:null });
-    mouseHands.set('mouse2',{ id:'mouse2', x, y, pinch:true, handSize:null });
+    mouseHands.set('mouse1',{ id:'mouse1', x:mouseDown.anchor.x, y:mouseDown.anchor.y, pinch:true, handSize:mouseSizeL() });
+    mouseHands.set('mouse2',{ id:'mouse2', x, y, pinch:true, handSize:mouseSizeR() });
   } else {
-    mouseDown.anchor = null; mouseHands.delete('mouse2');
+    mouseDown.anchor = null; mouseHands.delete('mouse2'); mouseDepth = 0;
     mouseHands.set('mouse1',{ id:'mouse1', x, y, pinch:true, handSize:null });
   }
 }
@@ -2144,7 +2159,6 @@ function detectHands(){
     const nx = va.y*vb.z - va.z*vb.y, ny = va.z*vb.x - va.x*vb.z, nz = va.x*vb.y - va.y*vb.x;
     const nl = Math.hypot(nx,ny,nz) || 1;
     hands.set(id, { id, x:(thumb.x+index.x)/2, y:(thumb.y+index.y)/2, pinch, handSize, middleFinger,
-      fist: !pinch && classifyFist(ratios),
       cx:palmC.x, cy:palmC.y, palmNx:nx/nl });
     lmCtx.strokeStyle = pinch ? 'rgba(255,180,80,.95)' : 'rgba(140,220,255,.8)';
     lmCtx.lineWidth = 2.5; lmCtx.beginPath();
@@ -2158,7 +2172,7 @@ function detectHands(){
     for (const p of lm){ const d = disp(p);
       lmCtx.beginPath(); lmCtx.arc(d.x*lmCanvas.width, d.y*lmCanvas.height, 4, 0, 7); lmCtx.fill(); }
     lmCtx.font = 'bold 20px sans-serif';
-    lmCtx.fillText((id==='L'?'左手':id==='R'?'右手':id) + (pinch?' 捏合中':middleFinger?' 中指':(!pinch&&classifyFist(ratios))?' 握拳':''),
+    lmCtx.fillText((id==='L'?'左手':id==='R'?'右手':id) + (pinch?' 捏合中':middleFinger?' 中指':''),
       wrist.x*lmCanvas.width-24, wrist.y*lmCanvas.height+34);
   });
 }
@@ -2237,8 +2251,7 @@ function loop(now){
       '｜位置 X ' + cur.x.toFixed(2) + ' Z ' + cur.z.toFixed(2) +
       '｜中指偵測 L:' + (hands.has('L') ? (mfState.get('L')?'是':'否') : '—') +
       ' R:' + (hands.has('R') ? (mfState.get('R')?'是':'否') : '—') +
-      '｜左手握拳：' + (hands.has('L') ? (hands.get('L').fist?'是':'否') : '—') +
-      '｜迴轉 ' + orbitDiag + '｜升降手勢 ' + liftDiag +
+      '｜雙手 ' + twoHandDiag + '｜升降手勢 ' + liftDiag +
       '｜模式：' + (seaMode?'海面':'展示架') + '｜拍手 ' + clapDiag +
       '｜捏推 ' + pinchPushDiag +
       '｜' + armDiag(now) + '｜' + turretDiag(now) + '｜揮手 ' + waveDiag + '｜觸發：' + lastWaveReason +
