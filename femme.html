@@ -1,0 +1,519 @@
+<!DOCTYPE html>
+<html lang="zh-Hant">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no">
+<title>法姆 MR v1</title>
+<style>
+  html,body{margin:0;padding:0;height:100%;overflow:hidden;background:#17101f;font-family:"Noto Sans TC","PingFang TC","Microsoft JhengHei",sans-serif;color:#f5eaf2}
+  #app{position:fixed;inset:0}
+  canvas{display:block}
+  #ui{position:fixed;top:12px;left:12px;z-index:10;background:rgba(28,16,38,.78);border:1px solid rgba(255,150,200,.45);border-radius:14px;padding:12px 14px;max-width:min(92vw,360px);backdrop-filter:blur(6px)}
+  #ui h1{font-size:18px;margin:0 0 4px;color:#ffb7d9}
+  #ui p{font-size:13px;line-height:1.55;margin:4px 0;color:#ead9e6}
+  .row{display:flex;flex-wrap:wrap;gap:8px;margin-top:10px}
+  button{background:#4a2450;color:#ffe3f1;border:1px solid #c86aa5;border-radius:999px;padding:8px 14px;font-size:14px;cursor:pointer}
+  button:hover{background:#633064}
+  button.primary{background:#a63d7d;border-color:#ff9ccb;font-weight:700}
+  #diag{position:fixed;left:12px;bottom:34px;z-index:10;font-size:12px;background:rgba(0,0,0,.55);padding:6px 10px;border-radius:8px;color:#ffd7ec;max-width:92vw}
+  #attr{position:fixed;left:12px;bottom:8px;z-index:10;font-size:11px;color:rgba(245,234,242,.75);max-width:92vw}
+  #drop{position:fixed;inset:0;z-index:20;display:none;align-items:center;justify-content:center;background:rgba(60,20,70,.55);font-size:22px;color:#ffe3f1;pointer-events:none}
+  input[type=file]{display:none}
+</style>
+<script type="importmap">
+{"imports":{
+  "three":"https://cdn.jsdelivr.net/npm/three@0.169.0/build/three.module.js",
+  "three/addons/":"https://cdn.jsdelivr.net/npm/three@0.169.0/examples/jsm/",
+  "@pixiv/three-vrm":"https://cdn.jsdelivr.net/npm/@pixiv/three-vrm@3.1.2/lib/three-vrm.module.js"
+}}
+</script>
+</head>
+<body>
+<div id="app"></div>
+<div id="ui">
+  <h1>法姆 MR v1</h1>
+  <p>平安夜，讓法姆站在你的房間裡陪你。戴上 Quest 3 按「進入 MR」；電腦上可以拖曳旋轉預覽、點酒杯互動。</p>
+  <div class="row">
+    <button id="enter" class="primary">進入 MR</button>
+    <button id="wave">打招呼</button>
+    <button id="toast">舉杯</button>
+    <button id="repos">重新定位</button>
+    <button id="reset">重設</button>
+    <button id="pick">載入 VRM 檔</button>
+  </div>
+  <p>手勢：捏酒杯舉杯／單手捏住拖動轉向／雙手捏住縮放。重新定位時看向地板、捏合確認。</p>
+</div>
+<div id="diag">診斷：初始化中…</div>
+<div id="attr">角色：ファム・スール（PUKEY GODDESS SHOT TRICK）｜3D 模型經 VRoid Hub 取得，依作者使用條件標示出處後使用。</div>
+<div id="drop">放開以載入 VRM</div>
+<input type="file" id="file" accept=".vrm">
+<script type="module">
+import * as THREE from 'three';
+import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
+import { VRMLoaderPlugin, VRMUtils } from '@pixiv/three-vrm';
+
+const diag = document.getElementById('diag');
+const state = {
+  model: 'fallback', xr: 'unknown', session: null,
+  waveT: -1, happyT: 0, lineIdx: 0, lineT: 0,
+  repos: false, grabbed: null, cooldown: 0,
+};
+const LINES = [
+  '平安夜快樂，今晚我陪你喝一杯',
+  '外面冷不冷？進來坐，吧台是你的位置',
+  '今天也辛苦了，先放鬆一下吧',
+  '你看，10月、11月、12月都陪你走過來了',
+  '不用趕時間，今晚慢慢聊',
+  '聖誕快樂，明年也請多指教喔',
+];
+function setDiag(extra=''){
+  diag.textContent = `診斷：模型=${state.model==='vrm'?'VRM 已載入':'2D 立牌（等待 VRM）'}｜XR=${state.xr}｜${extra}`;
+}
+
+// ---------- renderer / scene ----------
+const renderer = new THREE.WebGLRenderer({antialias:true, alpha:true});
+renderer.setPixelRatio(Math.min(devicePixelRatio,2));
+renderer.setSize(innerWidth, innerHeight);
+renderer.xr.enabled = true;
+renderer.outputColorSpace = THREE.SRGBColorSpace;
+document.getElementById('app').appendChild(renderer.domElement);
+
+const scene = new THREE.Scene();
+scene.background = new THREE.Color(0x241631);
+const camera = new THREE.PerspectiveCamera(55, innerWidth/innerHeight, 0.05, 50);
+camera.position.set(0,1.5,1.4);
+const camRig = new THREE.Group(); camRig.add(camera); scene.add(camRig);
+
+scene.add(new THREE.HemisphereLight(0xffe0f0, 0x332244, 1.1));
+const key = new THREE.DirectionalLight(0xfff0e0, 1.6); key.position.set(1.5,2.5,2); scene.add(key);
+const pink = new THREE.PointLight(0xff6fb5, 8, 4); pink.position.set(-0.8,1.6,0.6); scene.add(pink);
+const purple = new THREE.PointLight(0x9a5cff, 6, 4); purple.position.set(0.9,1.2,-0.4); scene.add(purple);
+
+const floor = new THREE.Mesh(new THREE.CircleGeometry(3,40),
+  new THREE.MeshStandardMaterial({color:0x2c1e3a, roughness:1}));
+floor.rotation.x = -Math.PI/2; scene.add(floor);
+
+// ---------- setup group ----------
+const setup = new THREE.Group();
+setup.position.set(0,0,-1.7);
+scene.add(setup);
+const HOME = {pos:setup.position.clone(), rotY:0, scale:1};
+
+function canvasTex(w,h,draw){
+  const c=document.createElement('canvas'); c.width=w; c.height=h;
+  draw(c.getContext('2d'),w,h);
+  const t=new THREE.CanvasTexture(c); t.colorSpace=THREE.SRGBColorSpace; return t;
+}
+const woodTex = canvasTex(512,256,(g,w,h)=>{
+  g.fillStyle='#3a2418'; g.fillRect(0,0,w,h);
+  for(let i=0;i<70;i++){ g.strokeStyle=`rgba(${90+Math.random()*60|0},${55+Math.random()*35|0},30,.55)`;
+    g.lineWidth=1+Math.random()*2; g.beginPath();
+    const y=Math.random()*h; g.moveTo(0,y);
+    g.bezierCurveTo(w*.3,y+Math.random()*8-4,w*.7,y+Math.random()*8-4,w,y); g.stroke(); }
+});
+
+// bar counter
+const bar = new THREE.Group(); setup.add(bar);
+const wood = new THREE.MeshStandardMaterial({map:woodTex, roughness:.65});
+const darkWood = new THREE.MeshStandardMaterial({color:0x2a1a12, roughness:.8});
+const counterTop = new THREE.Mesh(new THREE.BoxGeometry(1.5,.05,.5), wood);
+counterTop.position.set(0,.98,.12); bar.add(counterTop);
+const counterFront = new THREE.Mesh(new THREE.BoxGeometry(1.44,.95,.06), darkWood);
+counterFront.position.set(0,.48,.33); bar.add(counterFront);
+for(const sx of [-0.69,0.69]){
+  const side=new THREE.Mesh(new THREE.BoxGeometry(.06,.95,.46), darkWood);
+  side.position.set(sx,.48,.12); bar.add(side);
+}
+const strip = new THREE.Mesh(new THREE.BoxGeometry(1.46,.025,.02),
+  new THREE.MeshStandardMaterial({color:0x330022, emissive:0xff4fa3, emissiveIntensity:2.2}));
+strip.position.set(0,.9,.365); bar.add(strip);
+const strip2 = strip.clone(); strip2.material = new THREE.MeshStandardMaterial({color:0x1a0033, emissive:0x8a4dff, emissiveIntensity:1.8});
+strip2.position.y=.18; bar.add(strip2);
+const backGlow = new THREE.Mesh(new THREE.PlaneGeometry(1.7,1.9),
+  new THREE.MeshBasicMaterial({map:canvasTex(256,256,(g,w,h)=>{
+    const gr=g.createRadialGradient(w/2,h*.42,10,w/2,h/2,w*.75);
+    gr.addColorStop(0,'rgba(255,120,190,.85)'); gr.addColorStop(.55,'rgba(120,50,160,.45)'); gr.addColorStop(1,'rgba(40,16,60,0)');
+    g.fillStyle=gr; g.fillRect(0,0,w,h);
+  }), transparent:true, depthWrite:false}));
+backGlow.position.set(0,1.05,-.72); setup.add(backGlow);
+
+const blob = new THREE.Mesh(new THREE.CircleGeometry(1.05,36),
+  new THREE.MeshBasicMaterial({map:canvasTex(256,256,(g,w,h)=>{
+    const gr=g.createRadialGradient(128,128,10,128,128,126);
+    gr.addColorStop(0,'rgba(0,0,0,.5)'); gr.addColorStop(1,'rgba(0,0,0,0)');
+    g.fillStyle=gr; g.fillRect(0,0,w,h);
+  }), transparent:true, depthWrite:false}));
+blob.rotation.x=-Math.PI/2; blob.position.y=.005; setup.add(blob);
+
+// ---------- shot glasses ----------
+const glasses=[];
+const labels=['10月','11月','12月'];
+labels.forEach((lab,i)=>{
+  const g=new THREE.Group();
+  const x=(i-1)*.42;
+  const coaster=new THREE.Mesh(new THREE.CylinderGeometry(.075,.075,.008,28),
+    new THREE.MeshStandardMaterial({color:0x2a1030, emissive:0xff5fae, emissiveIntensity:1.4}));
+  coaster.position.y=.004; g.add(coaster);
+  const glass=new THREE.Mesh(new THREE.CylinderGeometry(.034,.027,.085,20,1,true),
+    new THREE.MeshPhysicalMaterial({color:0xffffff, transparent:true, opacity:.28, roughness:.1, side:THREE.DoubleSide}));
+  glass.position.y=.052; g.add(glass);
+  const liquid=new THREE.Mesh(new THREE.CylinderGeometry(.03,.025,.055,20),
+    new THREE.MeshStandardMaterial({color:0xff7fbd, emissive:0xd63384, emissiveIntensity:.55, transparent:true, opacity:.92}));
+  liquid.position.y=.04; g.add(liquid);
+  const base=new THREE.Mesh(new THREE.CylinderGeometry(.028,.03,.012,20),
+    new THREE.MeshPhysicalMaterial({color:0xffffff, transparent:true, opacity:.4}));
+  base.position.y=.012; g.add(base);
+  const spr=new THREE.Sprite(new THREE.SpriteMaterial({map:canvasTex(256,110,(c,w,h)=>{
+    c.fillStyle='rgba(30,12,40,.72)'; c.beginPath(); c.roundRect(28,18,200,74,26); c.fill();
+    c.fillStyle='#ffd7ec'; c.font='bold 46px sans-serif'; c.textAlign='center'; c.fillText(lab,w/2,72);
+  }), transparent:true, depthWrite:false}));
+  spr.scale.set(.19,.082,1); spr.position.set(0,.17,.02); g.add(spr);
+  g.position.set(x,1.005,.16);
+  g.userData={home:g.position.clone(), label:lab, liftT:-1};
+  setup.add(g); glasses.push(g);
+});
+
+// ---------- speech bubble ----------
+const bubbleCanvas=document.createElement('canvas'); bubbleCanvas.width=1024; bubbleCanvas.height=300;
+const bubbleTex=new THREE.CanvasTexture(bubbleCanvas); bubbleTex.colorSpace=THREE.SRGBColorSpace;
+function drawBubble(text){
+  const g=bubbleCanvas.getContext('2d'); g.clearRect(0,0,1024,300);
+  g.fillStyle='rgba(255,246,251,.94)'; g.strokeStyle='#e58ac0'; g.lineWidth=6;
+  g.beginPath(); g.roundRect(24,24,976,196,48); g.fill(); g.stroke();
+  g.beginPath(); g.moveTo(452,216); g.lineTo(512,282); g.lineTo(560,216); g.closePath(); g.fill();
+  g.fillStyle='#5b2547'; g.font='bold 54px "Noto Sans TC",sans-serif'; g.textAlign='center';
+  const max=15, lines=[];
+  for(let i=0;i<text.length;i+=max) lines.push(text.slice(i,i+max));
+  lines.slice(0,2).forEach((ln,i)=>g.fillText(ln,512,lines.length>1?112+i*66:142));
+  bubbleTex.needsUpdate=true;
+}
+drawBubble(LINES[0]);
+const bubble=new THREE.Sprite(new THREE.SpriteMaterial({map:bubbleTex, transparent:true, depthWrite:false}));
+bubble.scale.set(.92,.27,1); bubble.position.set(0,1.92,-.3); setup.add(bubble);
+function say(text, hold=6){ drawBubble(text); state.lineT=-hold; }
+
+// ---------- 2D standee fallback ----------
+const standee=new THREE.Mesh(new THREE.PlaneGeometry(.92,1.55),
+  new THREE.MeshBasicMaterial({transparent:true, side:THREE.DoubleSide, map:canvasTex(512,864,(g,w,h)=>{
+    g.clearRect(0,0,w,h);
+    g.fillStyle='rgba(38,20,52,.88)'; g.beginPath(); g.roundRect(36,36,w-72,h-72,42); g.fill();
+    g.strokeStyle='rgba(255,150,200,.8)'; g.lineWidth=5; g.stroke();
+    const cx=w/2;
+    g.fillStyle='#f2a7c8';
+    g.beginPath(); g.ellipse(cx,300,150,215,0,0,Math.PI*2); g.fill();
+    g.fillRect(cx-150,300,66,330); g.fillRect(cx+84,300,66,330);
+    g.fillStyle='#8b8fa3';
+    for(const s of [-1,1]){ g.beginPath(); g.moveTo(cx+s*78,128); g.quadraticCurveTo(cx+s*150,88,cx+s*128,42);
+      g.quadraticCurveTo(cx+s*96,86,cx+s*52,104); g.closePath(); g.fill(); }
+    g.fillStyle='#ffe3da'; g.beginPath(); g.ellipse(cx,268,92,104,0,0,Math.PI*2); g.fill();
+    g.fillStyle='#f2a7c8'; g.beginPath(); g.ellipse(cx,196,104,66,0,Math.PI,0); g.fill();
+    g.fillStyle='#4a4a5a'; g.beginPath(); g.ellipse(cx-36,282,11,17,0,0,Math.PI*2); g.fill();
+    g.fillStyle='#e5488c'; g.beginPath(); g.ellipse(cx+36,282,11,17,0,0,Math.PI*2); g.fill();
+    g.fillStyle='#33233f';
+    g.beginPath(); g.moveTo(cx-72,392); g.lineTo(cx+72,392); g.lineTo(cx+128,720); g.lineTo(cx-128,720); g.closePath(); g.fill();
+    g.fillStyle='#241631'; g.beginPath(); g.moveTo(cx,392); g.lineTo(cx-58,452); g.lineTo(cx,512); g.lineTo(cx+58,452); g.closePath(); g.fill();
+    g.fillStyle='#ffd7ec'; g.font='bold 44px sans-serif'; g.textAlign='center';
+    g.fillText('ファム・スール',cx,782);
+    g.font='30px sans-serif'; g.fillStyle='#f5c6de';
+    g.fillText('VRM 載入後我就會站在這裡',cx,826);
+  })}));
+standee.position.set(0,.775,-.34); setup.add(standee);
+
+// XR hint panel
+const hint=new THREE.Mesh(new THREE.PlaneGeometry(.62,.3),
+  new THREE.MeshBasicMaterial({transparent:true, map:canvasTex(640,310,(g,w,h)=>{
+    g.fillStyle='rgba(28,16,38,.85)'; g.beginPath(); g.roundRect(8,8,w-16,h-16,30); g.fill();
+    g.strokeStyle='rgba(255,150,200,.7)'; g.lineWidth=4; g.stroke();
+    g.fillStyle='#ffb7d9'; g.font='bold 40px sans-serif'; g.textAlign='center'; g.fillText('法姆 MR v1',w/2,62);
+    g.fillStyle='#f5eaf2'; g.font='32px sans-serif';
+    g.fillText('捏酒杯：舉杯',w/2,124); g.fillText('單手捏住拖動：轉向',w/2,178);
+    g.fillText('雙手捏住：縮放',w/2,232); g.fillText('揮手：她會跟你打招呼',w/2,282);
+  })}));
+hint.position.set(.95,1.25,.1); hint.rotation.y=-.5; setup.add(hint);
+
+// ---------- VRM loading ----------
+let vrm=null, bones={};
+const loader=new GLTFLoader();
+loader.register(parser=>new VRMLoaderPlugin(parser));
+function loadVRM(url, source){
+  setDiag('載入 VRM 中…');
+  loader.load(url, gltf=>{
+    const v=gltf.userData.vrm;
+    if(!v){ setDiag('檔案不是 VRM'); return; }
+    if(vrm){ setup.remove(vrm.scene); VRMUtils.deepDispose(vrm.scene); }
+    vrm=v;
+    try{ VRMUtils.removeUnnecessaryVertices(gltf.scene); }catch(e){}
+    if(v.meta?.metaVersion==='0') v.scene.rotation.y=Math.PI;
+    const box=new THREE.Box3().setFromObject(v.scene);
+    const height=Math.max(box.max.y-box.min.y,.1);
+    const s=1.55/height; v.scene.scale.setScalar(s);
+    v.scene.position.set(0,-box.min.y*s,-.34);
+    setup.add(v.scene);
+    standee.visible=false;
+    bones={};
+    for(const n of ['hips','spine','chest','neck','head','leftUpperArm','rightUpperArm','leftLowerArm','rightLowerArm','leftHand','rightHand']){
+      const b=v.humanoid?.getNormalizedBoneNode(n);
+      if(b) bones[n]={node:b, rest:b.rotation.clone()};
+    }
+    if(v.lookAt) v.lookAt.target=camera;
+    state.model='vrm';
+    setDiag(`來源=${source} 身高縮放=${s.toFixed(2)}`);
+    say(LINES[0]); startWave();
+  }, undefined, err=>{
+    console.warn('VRM load failed', err);
+    if(state.model!=='vrm') setDiag('未找到 femme.vrm，使用立牌；可拖放 .vrm 檔載入');
+  });
+}
+loadVRM('femme.vrm','同資料夾 femme.vrm');
+
+const fileInput=document.getElementById('file');
+document.getElementById('pick').onclick=()=>fileInput.click();
+fileInput.onchange=()=>{ const f=fileInput.files[0]; if(f) loadVRM(URL.createObjectURL(f), f.name); };
+addEventListener('dragover',e=>{e.preventDefault(); document.getElementById('drop').style.display='flex';});
+addEventListener('dragleave',()=>document.getElementById('drop').style.display='none');
+addEventListener('drop',e=>{ e.preventDefault(); document.getElementById('drop').style.display='none';
+  const f=e.dataTransfer.files[0]; if(f) loadVRM(URL.createObjectURL(f), f.name); });
+
+// ---------- behavior ----------
+function startWave(){ if(state.waveT<0) state.waveT=0; }
+function reactToast(label){
+  state.happyT=2.4;
+  say(label?`乾杯！這杯是${label}的份`:'乾杯！平安夜快樂');
+}
+document.getElementById('wave').onclick=()=>{ startWave(); say('嗨，我在這裡喔'); };
+document.getElementById('toast').onclick=()=>{
+  const g=glasses[2]; if(g.userData.liftT<0){ g.userData.liftT=0; reactToast(g.userData.label); }
+};
+document.getElementById('reset').onclick=()=>{
+  setup.position.copy(HOME.pos); setup.rotation.y=HOME.rotY; setup.scale.setScalar(HOME.scale);
+  state.repos=false; say('好，回到老位置');
+};
+document.getElementById('repos').onclick=()=>{
+  state.repos=!state.repos;
+  say(state.repos?'看向想放我的位置，然後捏合確認':'好，就放這裡');
+};
+
+let blinkT=2+Math.random()*2;
+const clock=new THREE.Clock();
+const camWorld=new THREE.Vector3(), tmpV=new THREE.Vector3(), tmpV2=new THREE.Vector3();
+
+function animateCharacter(t, dt){
+  if(standee.visible){ standee.position.y=.775+Math.sin(t*1.4)*.012; standee.rotation.z=Math.sin(t*.9)*.015; }
+  if(!vrm) return;
+  const B=bones, breathe=Math.sin(t*1.6)*.02, sway=Math.sin(t*.8)*.03;
+  if(B.hips) B.hips.node.rotation.z=B.hips.rest.z+sway*.6;
+  if(B.spine) B.spine.node.rotation.x=B.spine.rest.x+breathe;
+  if(B.chest) B.chest.node.rotation.x=B.chest.rest.x+breathe*.7;
+  if(B.leftUpperArm) B.leftUpperArm.node.rotation.z=B.leftUpperArm.rest.z-1.12+Math.sin(t*1.6)*.04;
+  if(B.leftLowerArm) B.leftLowerArm.node.rotation.z=B.leftLowerArm.rest.z-.18;
+  if(B.rightLowerArm && state.waveT<0) B.rightLowerArm.node.rotation.z=B.rightLowerArm.rest.z+.18;
+  if(state.waveT>=0){
+    state.waveT+=dt;
+    const k=Math.min(state.waveT/.45,1), ease=k*k*(3-2*k);
+    const down=state.waveT>2.2?Math.max(0,1-(state.waveT-2.2)/.45):1;
+    const raise=ease*down;
+    if(B.rightUpperArm) B.rightUpperArm.node.rotation.z=THREE.MathUtils.lerp(B.rightUpperArm.rest.z+1.12, B.rightUpperArm.rest.z+2.75, raise);
+    if(B.rightLowerArm) B.rightLowerArm.node.rotation.z=B.rightLowerArm.rest.z+Math.sin(t*9)*.55*raise;
+    if(state.waveT>2.75) state.waveT=-1;
+  } else if(B.rightUpperArm){
+    B.rightUpperArm.node.rotation.z=B.rightUpperArm.rest.z+1.12+Math.sin(t*1.6+1)*.04;
+  }
+  camera.getWorldPosition(camWorld);
+  if(B.head){
+    tmpV.copy(camWorld); setup.worldToLocal(tmpV);
+    const dx=tmpV.x, dz=tmpV.z-(-.34), dy=tmpV.y-1.42;
+    const yaw=THREE.MathUtils.clamp(Math.atan2(dx,dz),-.6,.6);
+    const pitch=THREE.MathUtils.clamp(-Math.atan2(dy,Math.hypot(dx,dz)),-.35,.35);
+    B.head.node.rotation.y=B.head.rest.y+yaw*.75;
+    B.head.node.rotation.x=B.head.rest.x+pitch*.7;
+  }
+  const em=vrm.expressionManager;
+  if(em){
+    blinkT-=dt;
+    let blink=0;
+    if(blinkT<0) blinkT=2.2+Math.random()*2.4;
+    if(blinkT<.22) blink=Math.sin((.22-blinkT)/.22*Math.PI);
+    try{ em.setValue('blink', blink); }catch(e){}
+    state.happyT=Math.max(0,state.happyT-dt);
+    try{ em.setValue('happy', Math.min(1,state.happyT)); }catch(e){}
+  }
+  vrm.update(dt);
+}
+
+// ---------- desktop orbit + click ----------
+let dragging=false, lastX=0, lastY=0, orbitYaw=0, orbitPitch=.08, orbitDist=1.9, moved=0;
+renderer.domElement.addEventListener('pointerdown',e=>{dragging=true;moved=0;lastX=e.clientX;lastY=e.clientY;});
+addEventListener('pointerup',e=>{
+  if(dragging && moved<6 && !renderer.xr.isPresenting){
+    const ndc=new THREE.Vector2(e.clientX/innerWidth*2-1, -(e.clientY/innerHeight)*2+1);
+    const rc=new THREE.Raycaster(); rc.setFromCamera(ndc,camera);
+    const hit=rc.intersectObjects(glasses,true)[0];
+    if(hit){ let o=hit.object; while(o.parent && !glasses.includes(o)) o=o.parent;
+      if(o.userData.liftT<0){ o.userData.liftT=0; reactToast(o.userData.label); } }
+    else if(state.repos){ state.repos=false; say('好，就放這裡'); }
+  }
+  dragging=false;
+});
+addEventListener('pointermove',e=>{
+  if(!dragging||renderer.xr.isPresenting) return;
+  const dx=e.clientX-lastX, dy=e.clientY-lastY; lastX=e.clientX; lastY=e.clientY;
+  moved+=Math.abs(dx)+Math.abs(dy);
+  orbitYaw-=dx*.005; orbitPitch=THREE.MathUtils.clamp(orbitPitch+dy*.004,-.25,.7);
+});
+addEventListener('wheel',e=>{ orbitDist=THREE.MathUtils.clamp(orbitDist+e.deltaY*.0015,1,4); },{passive:true});
+
+// ---------- WebXR ----------
+async function checkXR(){
+  if(!navigator.xr){ state.xr='不支援'; setDiag(); return; }
+  try{ state.xr=await navigator.xr.isSessionSupported('immersive-ar')?'immersive-ar 可用':'immersive-ar 不可用'; }
+  catch(e){ state.xr='檢查失敗'; }
+  setDiag();
+}
+checkXR();
+document.getElementById('enter').onclick=()=>{
+  if(!navigator.xr){ setDiag('此瀏覽器沒有 WebXR'); return; }
+  const attempts=[
+    {requiredFeatures:['local-floor','hand-tracking']},
+    {requiredFeatures:['local-floor'], optionalFeatures:['hand-tracking']},
+    {optionalFeatures:['local-floor','hand-tracking']},
+    {},
+  ];
+  const tryNext=i=>{
+    if(i>=attempts.length){ setDiag('MR 啟動失敗'); return; }
+    navigator.xr.requestSession('immersive-ar', attempts[i]).then(async session=>{
+      state.session=session;
+      renderer.xr.setReferenceSpaceType('local-floor');
+      await renderer.xr.setSession(session);
+      scene.background=null; floor.visible=false;
+      camera.getWorldPosition(camWorld);
+      camera.getWorldDirection(tmpV); tmpV.y=0; tmpV.normalize();
+      setup.position.set(camWorld.x+tmpV.x*1.6, 0, camWorld.z+tmpV.z*1.6);
+      setup.rotation.y=Math.atan2(tmpV.x,tmpV.z)+Math.PI;
+      say(LINES[0]); startWave();
+      session.addEventListener('end',()=>{
+        state.session=null; scene.background=new THREE.Color(0x241631); floor.visible=true;
+        setup.position.copy(HOME.pos); setup.rotation.y=HOME.rotY;
+      });
+      setDiag('MR 中');
+    }).catch(()=>tryNext(i+1));
+  };
+  tryNext(0);
+};
+
+// ---------- hand interaction ----------
+const pinchState={};
+let twoHand=null, clockDelta=.016;
+function updateHands(frame){
+  if(!renderer.xr.isPresenting||!state.session||!frame) return;
+  const refSpace=renderer.xr.getReferenceSpace();
+  const hands=[];
+  for(const src of state.session.inputSources){
+    if(!src.hand) continue;
+    const thumb=src.hand.get('thumb-tip'), index=src.hand.get('index-finger-tip');
+    if(!thumb||!index) continue;
+    const tp=frame.getJointPose(thumb,refSpace);
+    const ip=frame.getJointPose(index,refSpace);
+    if(!tp||!ip) continue;
+    const a=new THREE.Vector3(tp.transform.position.x,tp.transform.position.y,tp.transform.position.z);
+    const b=new THREE.Vector3(ip.transform.position.x,ip.transform.position.y,ip.transform.position.z);
+    const dist=a.distanceTo(b);
+    const prev=pinchState[src.handedness];
+    const pinching=prev?.pinching ? dist<.045 : dist<.028;
+    hands.push({handedness:src.handedness,pos:a.clone().add(b).multiplyScalar(.5),pinching,justPinched:pinching&&!prev?.pinching});
+  }
+  const pinching=hands.filter(h=>h.pinching);
+  state.cooldown=Math.max(0,state.cooldown-clockDelta);
+
+  if(state.repos){
+    camera.getWorldPosition(camWorld); camera.getWorldDirection(tmpV);
+    if(tmpV.y<-.08){
+      const t=-camWorld.y/tmpV.y;
+      tmpV2.copy(camWorld).addScaledVector(tmpV,Math.min(t,3.2));
+      setup.position.x=THREE.MathUtils.lerp(setup.position.x,tmpV2.x,.25);
+      setup.position.z=THREE.MathUtils.lerp(setup.position.z,tmpV2.z,.25);
+      setup.position.y=0;
+      setup.rotation.y=Math.atan2(camWorld.x-setup.position.x,camWorld.z-setup.position.z);
+    }
+    if(pinching.some(h=>h.justPinched)){ state.repos=false; say('好，就放這裡'); }
+  } else if(pinching.length>=2){
+    const [h1,h2]=pinching;
+    const d=h1.pos.distanceTo(h2.pos);
+    if(!twoHand) twoHand={d, scale:setup.scale.x};
+    else{
+      const s=THREE.MathUtils.clamp(twoHand.scale*d/Math.max(twoHand.d,.01),.55,1.7);
+      setup.scale.setScalar(THREE.MathUtils.lerp(setup.scale.x,s,.35));
+    }
+    state.grabbed=null;
+  } else {
+    twoHand=null;
+    if(pinching.length===1){
+      const h=pinching[0], prev=pinchState[h.handedness];
+      if(h.justPinched && state.cooldown<=0){
+        for(const g of glasses){
+          g.getWorldPosition(tmpV);
+          if(tmpV.distanceTo(h.pos)<.22 && g.userData.liftT<0){
+            g.userData.liftT=0; reactToast(g.userData.label); state.cooldown=1.2; break;
+          }
+        }
+      }
+      if(prev?.pinching && prev.pos){
+        const dx=h.pos.x-prev.pos.x;
+        if(Math.abs(dx)>.0008) setup.rotation.y+=dx*2.4;
+      }
+    }
+  }
+  for(const h of hands){
+    const prev=pinchState[h.handedness];
+    if(!h.pinching && prev?.pos && state.cooldown<=0){
+      const speed=Math.abs(h.pos.x-prev.pos.x)/Math.max(clockDelta,.001);
+      if(speed>1.1 && h.pos.y>1.1){ startWave(); say('嗨，我在這裡喔'); state.cooldown=2.5; }
+    }
+    pinchState[h.handedness]={pinching:h.pinching,pos:h.pos.clone()};
+  }
+}
+
+// ---------- main loop ----------
+let elapsed=0;
+renderer.setAnimationLoop((time,frame)=>{
+  clockDelta=Math.min(clock.getDelta(),.05); elapsed+=clockDelta;
+  const t=elapsed;
+  if(!renderer.xr.isPresenting){
+    const target=new THREE.Vector3(setup.position.x,1.05,setup.position.z);
+    camera.position.set(
+      target.x+Math.sin(orbitYaw)*Math.cos(orbitPitch)*orbitDist,
+      target.y+Math.sin(orbitPitch)*orbitDist+.35,
+      target.z+Math.cos(orbitYaw)*Math.cos(orbitPitch)*orbitDist);
+    camera.lookAt(target);
+  }
+  updateHands(frame);
+  animateCharacter(t, clockDelta);
+  for(const g of glasses){
+    if(g.userData.liftT>=0){
+      g.userData.liftT+=clockDelta;
+      const k=g.userData.liftT/1.6;
+      if(k>=1){ g.userData.liftT=-1; g.position.copy(g.userData.home); g.rotation.x=0; }
+      else{
+        const lift=Math.sin(k*Math.PI);
+        g.position.copy(g.userData.home);
+        g.position.y+=lift*.34; g.position.z+=lift*.3;
+        g.rotation.x=-lift*.35;
+      }
+    }
+  }
+  glasses.forEach((g,i)=>{ g.children[0].material.emissiveIntensity=1.2+Math.sin(t*2.4+i*2.1)*.5; });
+  strip.material.emissiveIntensity=2+Math.sin(t*3)*.5;
+  pink.intensity=8+Math.sin(t*1.7)*1.5;
+  bubble.position.y=1.92+Math.sin(t*1.3)*.015;
+  state.lineT+=clockDelta;
+  if(state.lineT>7){ state.lineT=0; state.lineIdx=(state.lineIdx+1)%LINES.length; drawBubble(LINES[state.lineIdx]); }
+  renderer.render(scene,camera);
+});
+addEventListener('resize',()=>{
+  camera.aspect=innerWidth/innerHeight; camera.updateProjectionMatrix();
+  renderer.setSize(innerWidth,innerHeight);
+});
+setTimeout(startWave, 1200);
+setDiag();
+</script>
+</body>
+</html>

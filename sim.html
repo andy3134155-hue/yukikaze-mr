@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>雪風控制模擬器 v2</title>
+<title>雪風控制模擬器 v3</title>
 <style>
   * { box-sizing: border-box; }
   html, body { margin:0; height:100%; overflow:hidden; background:#10151c;
@@ -22,7 +22,7 @@
     border:1px solid rgba(255,255,255,.35); background:rgba(30,44,60,.9); color:#eef3f8; }
   button:hover { background:rgba(52,76,102,.95); }
   button.active { background:#2f6fb2; border-color:#9fd0ff; }
-  #fireBtn { background:#8c3a22; border-color:#ffb08a; }
+  .weaponBtn { background:#8c3a22; border-color:#ffb08a; }
   #help { left:14px; bottom:52px; font-size:13.5px; line-height:1.65; max-width:340px; }
   #help b { color:#ffd9a0; }
   #diag { left:0; right:0; bottom:0; border-radius:0; border-left:0; border-right:0; border-bottom:0;
@@ -41,7 +41,7 @@
 <canvas id="scene"></canvas>
 <canvas id="landmarks"></canvas>
 
-<div class="panel" id="title">雪風控制模擬器 v2
+<div class="panel" id="title">雪風控制模擬器 v3
   <small>1940 就役初期・雙手控制定義測試（電腦視訊版）</small>
 </div>
 <div class="panel" id="status">正在啟動視訊與手部追蹤…</div>
@@ -50,7 +50,9 @@
 <div class="panel" id="controls">
   <button id="modeLift" class="active">上下拖：升降</button>
   <button id="modePitch">上下拖：俯仰</button>
-  <button id="fireBtn">開砲</button>
+  <button id="fireStarboardBtn" class="weaponBtn">右舷開砲</button>
+  <button id="firePortBtn" class="weaponBtn">左舷開砲</button>
+  <button id="aaBtn" class="weaponBtn">防空機槍</button>
   <button id="resetBtn">重設視角</button>
   <button id="camBtn">開啟視訊</button>
 </div>
@@ -58,7 +60,8 @@
 <div class="panel" id="help">
   <b>單手捏合</b>（拇指＋食指）左右拖＝轉向，上下拖＝升降／俯仰<br>
   <b>雙手都捏合</b>：拉開靠近＝縮放、一起移動＝平面搬移、轉動兩手連線＝轉向<br>
-  <b>沒捏合</b>時手快速往鏡頭推、或快速往下揮＝開砲<br>
+  <b>揮手＝開砲</b>（沒捏合時快速往鏡頭推／往下揮）：<b>右手＝右舷</b>齊射、<b>左手＝左舷</b>齊射<br>
+  <b>比中指＝防空機槍</b>：中指伸直、其他手指收起，停住約 0.25 秒觸發<br>
   沒視訊時用滑鼠：拖曳＝單手；拖曳中按住 <b>Shift</b>（或右鍵拖曳）＝第二隻手
 </div>
 
@@ -783,6 +786,7 @@ torpedoMount(-0.004);
 torpedoMount(-0.104);
 
 // ---------- 25mm twin AA mounts (1940: two, beside No.2 funnel) ----------
+var aaMounts = [];   // registered for the middle-finger AA burst
 function aaMount(x,z,side){
   var g=new THREE.Group(); g.position.set(x,deckY(x)+0.014,z);
   g.rotation.y = side>0 ? -Math.PI/2+0.35 : Math.PI/2-0.35;           // barrels outboard-aft
@@ -800,6 +804,9 @@ function aaMount(x,z,side){
     barrel.rotation.z=-Math.PI/2; barrel.position.x=0.018; barrel.castShadow=true; bg.add(barrel);
     var fh=new THREE.Mesh(cylGeo(0.0021,0.0011,0.005,10),M.steel);    // flash hider
     fh.rotation.z=-Math.PI/2; fh.position.x=0.036; fh.castShadow=true; bg.add(fh);
+    var aaMuzzle = new THREE.Object3D(); aaMuzzle.position.set(0.040,0,0); bg.add(aaMuzzle);
+    bg.userData.muzzle = aaMuzzle;
+    (g.userData.barrels = g.userData.barrels || []).push(bg);
     g.add(bg);
     g.add(C(0.0009,0.0009,0.011,M.steel,-0.013,0.0055,s*0.0052,8));   // seat post
     g.add(C(0.0046,0.0046,0.0016,M.boatIn,-0.013,0.0118,s*0.0052,14));// seat
@@ -807,7 +814,9 @@ function aaMount(x,z,side){
   });
   g.add(C(0.0008,0.0008,0.014,M.steel,0.004,0.020,0,8));              // sight arm
   g.add(B(0.005,0.0026,0.003,M.steel,0.004,0.028,0));
-  ship.add(g); tag(g,'aa'); return g;
+  ship.add(g); tag(g,'aa');
+  aaMounts.push({ group:g, barrels:g.userData.barrels, side:side });
+  return g;
 }
 [1,-1].forEach(function(s){
   ship.add(B(0.046,0.014,0.016,M.sup,-0.052,deckY(-0.052)+0.007,s*0.0245)); // AA platform
@@ -1345,8 +1354,10 @@ model.add(seaGroup);
 
 /* 主炮塔轉接給開砲動畫用（沿用 VR 版 mainTurrets 註冊） */
 const turrets = mainTurrets.map(t => ({ userData:{
-  face:t.dir, barrels:t.barrels, recoil:0,
-  muzzleObj:t.barrels[0].userData.muzzle } }));
+  face:t.dir, barrels:t.barrels, recoil:0, group:t.group,
+  baseRotY:t.group.rotation.y, targetRotY:t.group.rotation.y,
+  muzzleObj:t.barrels[0].userData.muzzle,
+  muzzleObjs:t.barrels.map(b=>b.userData.muzzle) } }));
 
 /* ============ 開砲動畫 ============ */
 const smokeTex = (()=>{ const c=document.createElement('canvas'); c.width=c.height=64;
@@ -1355,23 +1366,37 @@ const smokeTex = (()=>{ const c=document.createElement('canvas'); c.width=c.heig
   g.fillStyle=gr; g.fillRect(0,0,64,64); return new THREE.CanvasTexture(c); })();
 const effects = [];
 let fireCooldownUntil = 0;
-function fire(){
+let lastWeapon = '—';
+/* side: +1 = 右舷（船體 +Z）, -1 = 左舷（船體 -Z）。船頭朝 +X。 */
+function fire(side){
+  side = side < 0 ? -1 : 1;
   const now = performance.now();
   if (now < fireCooldownUntil) return;
   fireCooldownUntil = now + 1500;
-  turrets.forEach((t,i)=> setTimeout(()=>fireTurret(t), i*140));
+  lastWeapon = side > 0 ? '右舷齊射' : '左舷齊射';
+  const trainY = side > 0 ? -Math.PI/2 : Math.PI/2;   // 炮口轉向該舷
+  turrets.forEach(t => t.userData.targetRotY = trainY);
+  turrets.forEach((t,i)=> setTimeout(()=>fireTurret(t, side), 380 + i*140));
 }
-function fireTurret(t){
+function fireTurret(t, side){
   t.userData.recoil = 1;
-  const muzzle = t.userData.muzzleObj.getWorldPosition(new THREE.Vector3());
-  const flash = new THREE.Mesh(new THREE.SphereGeometry(.3,12,8),
-    new THREE.MeshBasicMaterial({ color:0xffc94d, transparent:true, opacity:.95 }));
-  flash.position.copy(muzzle); scene.add(flash);
-  const light = new THREE.PointLight(0xffb45e, 30, 9); light.position.copy(muzzle); scene.add(light);
-  effects.push({ obj:flash, t:0, life:.13, kind:'flash' });
-  effects.push({ obj:light, t:0, life:.13, kind:'light' });
-  const dir = new THREE.Vector3(t.userData.face, .18, 0)
+  const dir = new THREE.Vector3(0, .30, side)
     .applyAxisAngle(new THREE.Vector3(0,1,0), cur.yaw).normalize();
+  for (const muzzleObj of t.userData.muzzleObjs){
+    const muzzle = muzzleObj.getWorldPosition(new THREE.Vector3());
+    const flash = new THREE.Mesh(new THREE.SphereGeometry(.3,12,8),
+      new THREE.MeshBasicMaterial({ color:0xffc94d, transparent:true, opacity:.95 }));
+    flash.position.copy(muzzle); scene.add(flash);
+    effects.push({ obj:flash, t:0, life:.13, kind:'flash' });
+    const shell = new THREE.Mesh(new THREE.SphereGeometry(.035,8,6),
+      new THREE.MeshBasicMaterial({ color:0xffe2a0 }));
+    shell.position.copy(muzzle); scene.add(shell);
+    effects.push({ obj:shell, t:0, life:1.6, kind:'shell',
+      vel:dir.clone().multiplyScalar(5).add(new THREE.Vector3(0,1.5,0)) });
+  }
+  const muzzle = t.userData.muzzleObj.getWorldPosition(new THREE.Vector3());
+  const light = new THREE.PointLight(0xffb45e, 30, 9); light.position.copy(muzzle); scene.add(light);
+  effects.push({ obj:light, t:0, life:.13, kind:'light' });
   for (let i=0;i<9;i++){
     const s = new THREE.Sprite(new THREE.SpriteMaterial({
       map:smokeTex, transparent:true, opacity:.75, depthWrite:false }));
@@ -1381,10 +1406,35 @@ function fireTurret(t){
     effects.push({ obj:s, t:0, life:1.5+Math.random()*.6, kind:'smoke',
       vel:dir.clone().multiplyScalar(.55).add(new THREE.Vector3(0,.35+Math.random()*.2,(Math.random()-.5)*.2)) });
   }
-  const shell = new THREE.Mesh(new THREE.SphereGeometry(.035,8,6),
-    new THREE.MeshBasicMaterial({ color:0xffe2a0 }));
-  shell.position.copy(muzzle); scene.add(shell);
-  effects.push({ obj:shell, t:0, life:1.1, kind:'shell', vel:dir.clone().multiplyScalar(7) });
+}
+
+/* ============ 防空機槍（比中指觸發） ============ */
+let aaCooldownUntil = 0, aaBurstUntil = 0, aaNextShot = 0, aaShotIdx = 0;
+function fireAA(){
+  const now = performance.now();
+  if (now < aaCooldownUntil) return;
+  aaCooldownUntil = now + 1500;
+  aaBurstUntil = now + 1200;
+  aaNextShot = 0;
+  lastWeapon = '防空機槍';
+}
+function spawnAAShot(now){
+  const barrels = aaMounts.flatMap(m => m.barrels);
+  if (!barrels.length) return;
+  const bg = barrels[aaShotIdx++ % barrels.length];
+  const muzzle = bg.userData.muzzle.getWorldPosition(new THREE.Vector3());
+  const dir = new THREE.Vector3(1,0,0)
+    .applyQuaternion(bg.getWorldQuaternion(new THREE.Quaternion())).normalize();
+  dir.x += (Math.random()-.5)*.06; dir.y += (Math.random()-.5)*.06;
+  dir.z += (Math.random()-.5)*.06; dir.normalize();
+  const flash = new THREE.Mesh(new THREE.SphereGeometry(.09,8,6),
+    new THREE.MeshBasicMaterial({ color:0xffd27a, transparent:true, opacity:.95 }));
+  flash.position.copy(muzzle); scene.add(flash);
+  effects.push({ obj:flash, t:0, life:.06, kind:'flash' });
+  const tracer = new THREE.Mesh(new THREE.SphereGeometry(.022,6,5),
+    new THREE.MeshBasicMaterial({ color:0xfff2b0 }));
+  tracer.scale.set(1,1,1); tracer.position.copy(muzzle); scene.add(tracer);
+  effects.push({ obj:tracer, t:0, life:.85, kind:'tracer', vel:dir.multiplyScalar(9.5) });
 }
 function updateEffects(dt){
   for (let i=effects.length-1;i>=0;i--){
@@ -1395,9 +1445,29 @@ function updateEffects(dt){
     if (e.kind==='light'){ e.obj.intensity = 30*(1-k); }
     if (e.kind==='smoke'){ e.obj.position.addScaledVector(e.vel, dt);
       e.obj.material.opacity = .75*(1-k); e.obj.scale.multiplyScalar(1+dt*.7); }
-    if (e.kind==='shell'){ e.vel.y -= 3.2*dt; e.obj.position.addScaledVector(e.vel, dt); }
+    if (e.kind==='shell'){ e.vel.y -= 6.0*dt; e.obj.position.addScaledVector(e.vel, dt);
+      if (e.obj.position.y < -0.88 && e.vel.y < 0){   // 落海水花
+        for (let i=0;i<6;i++){
+          const sp = new THREE.Sprite(new THREE.SpriteMaterial({
+            map:smokeTex, transparent:true, opacity:.85, depthWrite:false, color:0xeaf6ff }));
+          sp.position.copy(e.obj.position); sp.position.y = -0.86;
+          sp.scale.setScalar(.16 + Math.random()*.14); scene.add(sp);
+          effects.push({ obj:sp, t:0, life:.7+Math.random()*.3, kind:'smoke',
+            vel:new THREE.Vector3((Math.random()-.5)*.7, 1.1+Math.random()*.7, (Math.random()-.5)*.7) });
+        }
+        scene.remove(e.obj); effects.splice(i,1);
+      } }
+    if (e.kind==='tracer'){ e.vel.y -= 1.2*dt; e.obj.position.addScaledVector(e.vel, dt); }
+  }
+  const nowMs = performance.now();
+  if (nowMs < aaBurstUntil && nowMs >= aaNextShot){
+    spawnAAShot(nowMs); aaNextShot = nowMs + 70;
   }
   for (const t of turrets){
+    let dy = t.userData.targetRotY - t.userData.group.rotation.y;
+    while (dy >  Math.PI) dy -= Math.PI*2;
+    while (dy < -Math.PI) dy += Math.PI*2;
+    t.userData.group.rotation.y += dy * Math.min(1, dt*5);
     t.userData.recoil = Math.max(0, t.userData.recoil - dt*3.2);
     t.userData.barrels.forEach(bg => bg.position.x = bg.userData.baseX - .006 * t.userData.recoil);
   }
@@ -1408,6 +1478,7 @@ const hands = new Map();
 const mouseHands = new Map();
 let prevPinch = [];
 const waveTrack = new Map();
+const mfHold = new Map();   // 中指手勢停留計時
 
 function applyGestures(pointers){
   const pinching = pointers.filter(p=>p.pinch);
@@ -1439,6 +1510,12 @@ function applyGestures(pointers){
 
   const now = performance.now();
   for (const p of pointers){
+    if (p.middleFinger && !p.pinch){
+      if (!mfHold.has(p.id)) mfHold.set(p.id, now);
+      else if (now - mfHold.get(p.id) >= 250){ fireAA(); mfHold.delete(p.id); }
+    } else mfHold.delete(p.id);
+  }
+  for (const p of pointers){
     if (p.pinch || p.handSize == null){ waveTrack.delete(p.id); continue; }
     const hist = waveTrack.get(p.id) || [];
     hist.push({ t:now, size:p.handSize, y:p.y });
@@ -1448,7 +1525,7 @@ function applyGestures(pointers){
       const first = hist[0], dt = (now-first.t)/1000;
       const grew = p.handSize / Math.max(first.size,.001);
       const vy = (p.y-first.y)/Math.max(dt,.001);
-      if (grew > 1.38 || vy > 2.0) fire();
+      if (grew > 1.38 || vy > 2.0) fire(p.id === 'L' ? -1 : 1);
     }
   }
 }
@@ -1494,7 +1571,9 @@ function setMode(m){
 }
 $('modeLift').onclick = ()=>setMode('lift');
 $('modePitch').onclick = ()=>setMode('pitch');
-$('fireBtn').onclick = fire;
+$('fireStarboardBtn').onclick = ()=>fire(1);
+$('firePortBtn').onclick = ()=>fire(-1);
+$('aaBtn').onclick = fireAA;
 $('resetBtn').onclick = ()=>Object.assign(target, DEF);
 function showErr(msg){ const e=$('err'); e.textContent=msg; e.style.display='block'; }
 function setStatus(msg){ $('status').textContent = msg; }
@@ -1506,6 +1585,15 @@ const lmCanvas = $('landmarks'), lmCtx = lmCanvas.getContext('2d');
 const CONNECTIONS = [[0,1],[1,2],[2,3],[3,4],[0,5],[5,6],[6,7],[7,8],[5,9],[9,10],[10,11],[11,12],
   [9,13],[13,14],[14,15],[15,16],[13,17],[17,18],[18,19],[19,20],[0,17]];
 const pinchState = new Map();
+const mfState = new Map();   // id -> 中指手勢是否成立（診斷用）
+/* 中指分類器：中指伸直（指尖遠離手腕）且食指/無名指/小指收起。
+   以「指尖-手腕 / PIP-手腕」距離比判斷，與手離鏡頭遠近無關。 */
+function isMiddleFinger(lm){
+  const d = (a,b)=>Math.hypot(lm[a].x-lm[b].x, lm[a].y-lm[b].y);
+  const ext = (tip,pip)=>d(tip,0)/Math.max(d(pip,0),.001);
+  const midExt = ext(12,10), idxExt = ext(8,6), ringExt = ext(16,14), pinkyExt = ext(20,18);
+  return midExt > 1.28 && idxExt < 1.08 && ringExt < 1.08 && pinkyExt < 1.12;
+}
 
 async function startCamera(){
   $('err').style.display = 'none';
@@ -1561,7 +1649,9 @@ function detectHands(){
     if (!pinch && ratio < .35) pinch = true;
     if ( pinch && ratio > .52) pinch = false;
     pinchState.set(id, pinch);
-    hands.set(id, { id, x:(thumb.x+index.x)/2, y:(thumb.y+index.y)/2, pinch, handSize });
+    const middleFinger = isMiddleFinger(lm);
+    mfState.set(id, middleFinger);
+    hands.set(id, { id, x:(thumb.x+index.x)/2, y:(thumb.y+index.y)/2, pinch, handSize, middleFinger });
     lmCtx.strokeStyle = pinch ? 'rgba(255,180,80,.95)' : 'rgba(140,220,255,.8)';
     lmCtx.lineWidth = 2.5; lmCtx.beginPath();
     for (const [a,b] of CONNECTIONS){
@@ -1574,7 +1664,7 @@ function detectHands(){
     for (const p of lm){ const d = disp(p);
       lmCtx.beginPath(); lmCtx.arc(d.x*lmCanvas.width, d.y*lmCanvas.height, 4, 0, 7); lmCtx.fill(); }
     lmCtx.font = 'bold 20px sans-serif';
-    lmCtx.fillText((id==='L'?'左手':id==='R'?'右手':id) + (pinch?' 捏合中':''),
+    lmCtx.fillText((id==='L'?'左手':id==='R'?'右手':id) + (pinch?' 捏合中':middleFinger?' 中指':''),
       wrist.x*lmCanvas.width-24, wrist.y*lmCanvas.height+34);
   });
 }
@@ -1618,7 +1708,10 @@ function loop(now){
       '追蹤到 ' + hands.size + ' 隻手｜左手：' + st('L') + '｜右手：' + st('R') +
       '｜轉向 ' + (cur.yaw*180/Math.PI).toFixed(0) + '°｜縮放 ' + cur.scale.toFixed(2) + '×' +
       '｜升起 ' + cur.lift.toFixed(2) + '｜俯仰 ' + (cur.pitch*180/Math.PI).toFixed(0) + '°' +
-      '｜位置 X ' + cur.x.toFixed(2) + ' Z ' + cur.z.toFixed(2);
+      '｜位置 X ' + cur.x.toFixed(2) + ' Z ' + cur.z.toFixed(2) +
+      '｜中指偵測 L:' + (hands.has('L') ? (mfState.get('L')?'是':'否') : '—') +
+      ' R:' + (hands.has('R') ? (mfState.get('R')?'是':'否') : '—') +
+      '｜武器：' + lastWeapon;
   }
 }
 requestAnimationFrame(loop);
