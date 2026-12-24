@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>雪風控制模擬器 v3</title>
+<title>雪風控制模擬器 v3.1</title>
 <style>
   * { box-sizing: border-box; }
   html, body { margin:0; height:100%; overflow:hidden; background:#10151c;
@@ -41,7 +41,7 @@
 <canvas id="scene"></canvas>
 <canvas id="landmarks"></canvas>
 
-<div class="panel" id="title">雪風控制模擬器 v3
+<div class="panel" id="title">雪風控制模擬器 v3.1
   <small>1940 就役初期・雙手控制定義測試（電腦視訊版）</small>
 </div>
 <div class="panel" id="status">正在啟動視訊與手部追蹤…</div>
@@ -61,7 +61,7 @@
   <b>單手捏合</b>（拇指＋食指）左右拖＝轉向，上下拖＝升降／俯仰<br>
   <b>雙手都捏合</b>：拉開靠近＝縮放、一起移動＝平面搬移、轉動兩手連線＝轉向<br>
   <b>揮手＝開砲</b>（沒捏合時快速往鏡頭推／往下揮）：<b>右手＝右舷</b>齊射、<b>左手＝左舷</b>齊射<br>
-  <b>比中指＝防空機槍</b>：中指伸直、其他手指收起，停住約 0.25 秒觸發<br>
+  <b>比中指＝防空機槍</b>：中指伸直、其他手指收起，停住約 0.18 秒觸發；比中指時掌心朝向鏡頭、手離鏡頭約 40–60cm<br>
   沒視訊時用滑鼠：拖曳＝單手；拖曳中按住 <b>Shift</b>（或右鍵拖曳）＝第二隻手
 </div>
 
@@ -1512,7 +1512,7 @@ function applyGestures(pointers){
   for (const p of pointers){
     if (p.middleFinger && !p.pinch){
       if (!mfHold.has(p.id)) mfHold.set(p.id, now);
-      else if (now - mfHold.get(p.id) >= 250){ fireAA(); mfHold.delete(p.id); }
+      else if (now - mfHold.get(p.id) >= 180){ fireAA(); mfHold.delete(p.id); }
     } else mfHold.delete(p.id);
   }
   for (const p of pointers){
@@ -1586,14 +1586,22 @@ const CONNECTIONS = [[0,1],[1,2],[2,3],[3,4],[0,5],[5,6],[6,7],[7,8],[5,9],[9,10
   [9,13],[13,14],[14,15],[15,16],[13,17],[17,18],[18,19],[19,20],[0,17]];
 const pinchState = new Map();
 const mfState = new Map();   // id -> 中指手勢是否成立（診斷用）
-/* 中指分類器：中指伸直（指尖遠離手腕）且食指/無名指/小指收起。
+const mfRatios = new Map();  // id -> {idx,mid,ring,pinky} 即時伸直比率（診斷用）
+/* 中指分類器 v3.1：改用相對比較，不再要求收起的手指低於固定門檻。
+   視訊關鍵點噪聲下，收起的手指比率常讀到 1.1–1.25、伸直中指也可能
+   只有 1.15–1.3，舊的絕對門檻（中>1.28、食/無<1.08）太嚴而偵測不到。
    以「指尖-手腕 / PIP-手腕」距離比判斷，與手離鏡頭遠近無關。 */
-function isMiddleFinger(lm){
+// [mf-classifier-start]
+function fingerRatios(lm){
   const d = (a,b)=>Math.hypot(lm[a].x-lm[b].x, lm[a].y-lm[b].y);
   const ext = (tip,pip)=>d(tip,0)/Math.max(d(pip,0),.001);
-  const midExt = ext(12,10), idxExt = ext(8,6), ringExt = ext(16,14), pinkyExt = ext(20,18);
-  return midExt > 1.28 && idxExt < 1.08 && ringExt < 1.08 && pinkyExt < 1.12;
+  return { idx:ext(8,6), mid:ext(12,10), ring:ext(16,14), pinky:ext(20,18) };
 }
+function classifyMiddleFinger(r){
+  return r.mid > 1.12 && r.mid > r.idx + .18 && r.mid > r.ring + .18 && r.mid > r.pinky + .03;
+}
+function isMiddleFinger(lm){ return classifyMiddleFinger(fingerRatios(lm)); }
+// [mf-classifier-end]
 
 async function startCamera(){
   $('err').style.display = 'none';
@@ -1649,8 +1657,10 @@ function detectHands(){
     if (!pinch && ratio < .35) pinch = true;
     if ( pinch && ratio > .52) pinch = false;
     pinchState.set(id, pinch);
-    const middleFinger = isMiddleFinger(lm);
+    const ratios = fingerRatios(lm);
+    const middleFinger = classifyMiddleFinger(ratios);
     mfState.set(id, middleFinger);
+    mfRatios.set(id, ratios);
     hands.set(id, { id, x:(thumb.x+index.x)/2, y:(thumb.y+index.y)/2, pinch, handSize, middleFinger });
     lmCtx.strokeStyle = pinch ? 'rgba(255,180,80,.95)' : 'rgba(140,220,255,.8)';
     lmCtx.lineWidth = 2.5; lmCtx.beginPath();
@@ -1680,6 +1690,12 @@ function resize(){
 addEventListener('resize', resize); resize();
 
 const diag = $('diag');
+const ratioText = (id,label) => {
+  const r = hands.has(id) ? mfRatios.get(id) : null;
+  return r ? label + '比率 食' + r.idx.toFixed(2) + ' 中' + r.mid.toFixed(2) +
+             ' 無' + r.ring.toFixed(2) + ' 小' + r.pinky.toFixed(2)
+           : label + '比率 —';
+};
 let prevT = performance.now(), diagT = 0;
 function loop(now){
   requestAnimationFrame(loop);
@@ -1711,7 +1727,8 @@ function loop(now){
       '｜位置 X ' + cur.x.toFixed(2) + ' Z ' + cur.z.toFixed(2) +
       '｜中指偵測 L:' + (hands.has('L') ? (mfState.get('L')?'是':'否') : '—') +
       ' R:' + (hands.has('R') ? (mfState.get('R')?'是':'否') : '—') +
-      '｜武器：' + lastWeapon;
+      '｜武器：' + lastWeapon +
+      '｜' + ratioText('L','左手') + '｜' + ratioText('R','右手');
   }
 }
 requestAnimationFrame(loop);
