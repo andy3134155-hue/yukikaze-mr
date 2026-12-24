@@ -15,11 +15,16 @@
   #credit{position:fixed;top:calc(12px + env(safe-area-inset-top,0px));left:14px;z-index:10;
     color:rgba(20,40,55,.85);font-size:12.5px;letter-spacing:.06em;
     background:rgba(255,255,255,.6);padding:6px 12px;border-radius:999px;backdrop-filter:blur(6px);}
-  #ui{position:fixed;left:50%;transform:translateX(-50%);z-index:10;
+  #uiToggle{position:fixed;left:14px;z-index:11;
     bottom:calc(14px + max(env(safe-area-inset-bottom,0px),var(--bottom-padding,0px)));
-    width:min(680px,calc(100vw - 24px));box-sizing:border-box;
-    max-height:calc(100dvh - 28px);overflow-y:auto;
-    background:rgba(13,25,38,.86);color:#f2f6f8;border:1px solid rgba(255,255,255,.18);
+    min-height:44px;padding:10px 18px;border-radius:999px;cursor:pointer;
+    border:1px solid rgba(255,255,255,.35);background:rgba(13,25,38,.82);color:#f2f6f8;
+    font-size:15px;font-weight:700;font-family:inherit;backdrop-filter:blur(8px);}
+  #ui{position:fixed;left:14px;z-index:10;
+    bottom:calc(68px + max(env(safe-area-inset-bottom,0px),var(--bottom-padding,0px)));
+    width:min(440px,calc(100vw - 28px));box-sizing:border-box;
+    max-height:calc(100dvh - 96px);overflow-y:auto;
+    background:rgba(13,25,38,.82);color:#f2f6f8;border:1px solid rgba(255,255,255,.18);
     border-radius:18px;padding:16px 18px;backdrop-filter:blur(10px);
     box-shadow:0 12px 40px rgba(0,0,0,.35);}
   #ui h1{font-size:21px;margin:0 0 4px;letter-spacing:.04em;}
@@ -57,10 +62,11 @@
 </head>
 <body>
 <div id="app"></div>
-<div id="credit">雪風 MR v2.1 · YUKIKAZE · 1940 就役初期</div>
+<div id="credit">雪風 MR v2.2 · YUKIKAZE · 1940 就役初期</div>
+<button id="uiToggle" type="button" aria-expanded="true">☰ 收起選單</button>
 <div id="ui">
-  <h1>雪風 MR v2.1 — 放在你房間裡的軍艦</h1>
-  <p>用 Quest 3 瀏覽器開啟，按下按鈕後，雪風會先站在拋光木座展示架上，透過彩色透視和你的房間在一起。拍手切換海面模式；雙手捏住拉開放大、一前一後扭轉；雙手一起往上抬高、往下放回。右手舉高停 1 秒蓄力、揮下右舷開砲，左手同理左舷；比中指是防空機槍。MR 裡視野下方有浮動面板，所有手勢都有按鈕後備。</p>
+  <h1>雪風 MR v2.2 — 放在你房間裡的軍艦</h1>
+  <p>用 Quest 3 瀏覽器開啟，按下按鈕後，雪風會先站在拋光木座展示架上，透過彩色透視和你的房間在一起。拍手切換海面模式；雙手捏住拉開放大、一前一後扭轉；雙手一起往上抬高、往下放回。右手舉高停 1 秒蓄力、揮下右舷開砲，左手同理左舷；比中指是防空機槍。MR 裡面板預設收起，只在左下角留一個「☰ 選單」小標籤，捏它展開，所有手勢都有按鈕後備，不擋船和海。</p>
   <button id="enter" type="button">進入 MR</button>
   <div id="status" role="status">準備中…</div>
   <details id="diagBox">
@@ -6115,7 +6121,7 @@ root.add(seaGroup);
   seaGroup.userData.blobMat=blob.material;
 })();
 
-// ---------- room sea (v2.1): one large shader plane at floor level so
+// ---------- room sea (v2.2): one large shader plane at floor level so
 // the whole room feels like it is on the open sea. Radius 45 m, waves
 // near the ship calming with distance, foam collar/wake around the hull
 // footprint, horizon glow + alpha fade instead of a hard disc edge.
@@ -6327,7 +6333,7 @@ partBtns.forEach(function(b){
 });
 
 // ---------- interaction state ----------
-var SCALE_MIN = 0.45, SCALE_MAX = 8.4;   // v2.1: max 3.5x the old 2.4 cap
+var SCALE_MIN = 0.45, SCALE_MAX = 8.4;   // v2.2: max 3.5x the old 2.4 cap
 var HOME = { yaw:0.55, pitch:0.04, scale:1.15 };
 var yaw = HOME.yaw, pitch = HOME.pitch, rootScale = HOME.scale;
 function applyTransform(){
@@ -6645,6 +6651,13 @@ var panelInit = false, hoveredAction = null;
 var panelTargetPos = new THREE.Vector3(), panelTargetQuat = new THREE.Quaternion();
 var panelRaycaster = new THREE.Raycaster();
 var panelButtons = [];
+// v2.2: panel defaults collapsed to a small side tab so ship/sea stay
+// unobstructed; status pill carries arming/turret text on its own.
+var panelExpanded = false, panelCollapseAt = 0, panelAlpha = 0;
+var tabAlpha = 0.55, pillAlpha = 0, pillText = '', pillDrawAt = 0;
+var tabInit = false, pillInit = false, tabHovered = false;
+var tabTargetPos = new THREE.Vector3(), tabTargetQuat = new THREE.Quaternion();
+var pillTargetPos = new THREE.Vector3(), pillTargetQuat = new THREE.Quaternion();
 
 function roundRectPath(x, px, py, w, h, r){
   x.beginPath();
@@ -6660,7 +6673,7 @@ var panelMsg = '', panelMsgUntil = 0;   // transient feedback (開砲 / 手勢�
 // so a screenshot shows exactly where a gesture is stuck (hand tracked?
 // palm direction? forward speed vs threshold? hand-tracking enabled?).
 var gestureDiag = {
-  line1: '雪風 MR v2.1｜手勢診斷：尚未進入 MR',
+  line1: '雪風 MR v2.2｜手勢診斷：尚未進入 MR',
   line2: '拍手海面・舉手蓄力揮下開砲・中指防空・雙手上下升降',
   line3: '最近手勢：(尚無)',
   warn: false
@@ -6676,7 +6689,7 @@ function hintText(){
   if (lifted) return '船體升起中：雙手往下放回・舉手蓄力開砲';
   if (wireOn) return '船框模式中，再按一次恢復彩色材質';
   if (artOn) return '大學時代的雪風在船尾後方展示中';
-  return (seaMode ? '海面模式' : '展示架模式') + '｜雪風 MR v2.1｜拍手切換・舉手蓄力開砲';
+  return (seaMode ? '海面模式' : '展示架模式') + '｜雪風 MR v2.2｜拍手切換・舉手蓄力開砲';
 }
 function buttonLabel(action){
   if (action === 'place') return placing ? '取消放置' : '重新定位';
@@ -6695,39 +6708,54 @@ function buttonActive(action){
          (action === 'sea' && seaMode);
 }
 var panelBgCanvas = document.createElement('canvas');
-panelBgCanvas.width = 1536; panelBgCanvas.height = 320;
+panelBgCanvas.width = 1120; panelBgCanvas.height = 880;
 var panelBgTex = new THREE.CanvasTexture(panelBgCanvas);
 panelBgTex.anisotropy = MAX_ANISO; panelBgTex.colorSpace = THREE.SRGBColorSpace;
-var panelBg = new THREE.Mesh(new THREE.PlaneGeometry(0.94, 0.196),
+var panelBg = new THREE.Mesh(new THREE.PlaneGeometry(0.56, 0.44),
   new THREE.MeshBasicMaterial({ map:panelBgTex, transparent:true, depthWrite:false }));
 panelBg.renderOrder = 30;
 panelGroup.add(panelBg);
+function fitFont(x, text, weight, size, maxW){
+  var sz = size;
+  x.font = weight + ' ' + sz + 'px "Noto Sans TC","PingFang TC",sans-serif';
+  while (sz > 18 && x.measureText(text).width > maxW){
+    sz -= 2;
+    x.font = weight + ' ' + sz + 'px "Noto Sans TC","PingFang TC",sans-serif';
+  }
+  return sz;
+}
 function drawPanelBg(){
   var x = panelBgCanvas.getContext('2d');
-  x.clearRect(0, 0, 1536, 320);
-  roundRectPath(x, 4, 4, 1528, 312, 36);
-  x.fillStyle = 'rgba(13,25,38,0.88)'; x.fill();
+  x.clearRect(0, 0, 1120, 880);
+  roundRectPath(x, 4, 4, 1112, 872, 40);
+  x.fillStyle = 'rgba(13,25,38,0.90)'; x.fill();
   x.strokeStyle = 'rgba(255,255,255,0.35)'; x.lineWidth = 3; x.stroke();
   x.textAlign = 'center'; x.textBaseline = 'middle';
   x.fillStyle = placing ? '#ffd98a' : '#d7e3ea';
-  x.font = 'bold 42px "Noto Sans TC","PingFang TC",sans-serif';
-  x.fillText(hintText(), 768, 46);
-  x.font = '31px "Noto Sans TC","PingFang TC",sans-serif';
+  fitFont(x, hintText(), 'bold', 44, 1040);
+  x.fillText(hintText(), 560, 58);
+  // diagnostics live in the lower section, out of the default view
   x.fillStyle = '#e8f2f8';
-  x.fillText(gestureDiag.line1, 768, 106);
+  fitFont(x, gestureDiag.line1, '', 30, 1040);
+  x.fillText(gestureDiag.line1, 560, 642);
   x.fillStyle = gestureDiag.warn ? '#ffb3a0' : '#bcd2df';
-  x.fillText(gestureDiag.line2, 768, 152);
+  fitFont(x, gestureDiag.line2, '', 30, 1040);
+  x.fillText(gestureDiag.line2, 560, 696);
   x.fillStyle = '#ffd98a';
-  x.fillText(gestureDiag.line3, 768, 198);
+  fitFont(x, gestureDiag.line3, '', 30, 1040);
+  x.fillText(gestureDiag.line3, 560, 750);
+  x.fillStyle = 'rgba(188,210,223,0.75)';
+  x.font = '26px "Noto Sans TC","PingFang TC",sans-serif';
+  x.fillText('捏左下「☰ 收起」或等幾秒，面板自動收起', 560, 826);
   panelBgTex.needsUpdate = true;
 }
 ['place','wire','lift','art','sea','fire','firePort','aa','reset'].forEach(function(action, i){
   var c = document.createElement('canvas'); c.width = 380; c.height = 132;
   var tex = new THREE.CanvasTexture(c);
   tex.anisotropy = MAX_ANISO; tex.colorSpace = THREE.SRGBColorSpace;
-  var btn = new THREE.Mesh(new THREE.PlaneGeometry(0.096, 0.0389),
+  var btn = new THREE.Mesh(new THREE.PlaneGeometry(0.168, 0.058),
     new THREE.MeshBasicMaterial({ map:tex, transparent:true, depthWrite:false }));
-  btn.position.set(-0.416 + i*0.104, -0.066, 0.003);
+  btn.position.set(-0.182 + (i%3)*0.182, 0.115 - Math.floor(i/3)*0.075, 0.003);
   btn.renderOrder = 31;
   btn.userData.action = action;
   btn.userData.canvas = c;
@@ -6735,6 +6763,69 @@ function drawPanelBg(){
   panelGroup.add(btn);
   panelButtons.push(btn);
 });
+// small side tab, always present in MR; pinch toggles the full panel
+var tabCanvas = document.createElement('canvas');
+tabCanvas.width = 510; tabCanvas.height = 180;
+var tabTex = new THREE.CanvasTexture(tabCanvas);
+tabTex.anisotropy = MAX_ANISO; tabTex.colorSpace = THREE.SRGBColorSpace;
+var menuTab = new THREE.Mesh(new THREE.PlaneGeometry(0.17, 0.06),
+  new THREE.MeshBasicMaterial({ map:tabTex, transparent:true, depthWrite:false, opacity:0.55 }));
+menuTab.renderOrder = 32;
+menuTab.visible = false;
+menuTab.userData.action = 'menu';
+scene.add(menuTab);
+function drawTab(){
+  var x = tabCanvas.getContext('2d');
+  x.clearRect(0, 0, 510, 180);
+  roundRectPath(x, 6, 6, 498, 168, 84);
+  x.fillStyle = tabHovered ? 'rgba(70,110,140,0.96)' : 'rgba(13,25,38,0.88)';
+  x.fill();
+  x.strokeStyle = tabHovered ? '#ffffff' : 'rgba(255,255,255,0.5)';
+  x.lineWidth = tabHovered ? 7 : 4; x.stroke();
+  x.fillStyle = '#f2f6f8';
+  x.font = 'bold 72px "Noto Sans TC","PingFang TC",sans-serif';
+  x.textAlign = 'center'; x.textBaseline = 'middle';
+  x.fillText(panelExpanded ? '☰ 收起' : '☰ 選單', 255, 94);
+  tabTex.needsUpdate = true;
+  var sc = tabHovered ? 1.08 : 1;
+  menuTab.scale.set(sc, sc, 1);
+}
+// status pill: arming / turret / transient messages near the bottom of
+// the view, visible even while the panel is collapsed, fades when idle
+var pillCanvas = document.createElement('canvas');
+pillCanvas.width = 1380; pillCanvas.height = 174;
+var pillTex = new THREE.CanvasTexture(pillCanvas);
+pillTex.anisotropy = MAX_ANISO; pillTex.colorSpace = THREE.SRGBColorSpace;
+var statusPill = new THREE.Mesh(new THREE.PlaneGeometry(0.46, 0.058),
+  new THREE.MeshBasicMaterial({ map:pillTex, transparent:true, depthWrite:false, opacity:0 }));
+statusPill.renderOrder = 33;
+statusPill.visible = false;
+scene.add(statusPill);
+function drawPill(text){
+  var x = pillCanvas.getContext('2d');
+  x.clearRect(0, 0, 1380, 174);
+  roundRectPath(x, 6, 6, 1368, 162, 81);
+  x.fillStyle = 'rgba(13,25,38,0.82)'; x.fill();
+  x.strokeStyle = 'rgba(255,217,138,0.65)'; x.lineWidth = 4; x.stroke();
+  x.fillStyle = '#ffd98a';
+  x.textAlign = 'center'; x.textBaseline = 'middle';
+  fitFont(x, text, 'bold', 64, 1280);
+  x.fillText(text, 690, 90);
+  pillTex.needsUpdate = true;
+}
+function statusPillText(now){
+  var arm = armHudText(now);
+  if (arm) return arm;
+  if (panelMsg && now < panelMsgUntil) return panelMsg;
+  if (placing) return '看著想放的位置，捏合確認放置';
+  return '';
+}
+function setPanelExpanded(on){
+  panelExpanded = !!on;
+  panelCollapseAt = panelExpanded ? performance.now() + 9000 : 0;
+  drawTab();
+  refreshPanel();
+}
 function drawButton(btn){
   var action = btn.userData.action;
   var x = btn.userData.canvas.getContext('2d');
@@ -6766,12 +6857,17 @@ function refreshPanel(){
 }
 var _pv = new THREE.Vector3(), _pd = new THREE.Vector3(), _pq = new THREE.Quaternion();
 function panelActionAt(ctrl){
-  if (!panelGroup.visible) return null;
+  if (!renderer.xr.isPresenting) return null;
   ctrl.getWorldPosition(_pv);
   ctrl.getWorldQuaternion(_pq);
   _pd.set(0, 0, -1).applyQuaternion(_pq);
   panelRaycaster.set(_pv, _pd);
   panelRaycaster.far = 3;
+  if (menuTab.visible){
+    var th = panelRaycaster.intersectObject(menuTab, false);
+    if (th.length) return 'menu';
+  }
+  if (!panelExpanded || !panelGroup.visible) return null;
   var hits = panelRaycaster.intersectObjects(panelButtons, false);
   return hits.length ? hits[0].object.userData.action : null;
 }
@@ -6780,40 +6876,122 @@ function updatePanelHover(){
   var found = null;
   for (var i = 0; i < xrCtrls.length && !found; i++){
     var a = panelActionAt(xrCtrls[i]);
-    if (a && (!placing || a === 'place')) found = a;
+    if (a && (!placing || a === 'place' || a === 'menu')) found = a;
   }
-  if (found !== hoveredAction){ hoveredAction = found; panelButtons.forEach(drawButton); }
+  if (found !== hoveredAction){
+    hoveredAction = found;
+    tabHovered = found === 'menu';
+    drawTab();
+    panelButtons.forEach(drawButton);
+    if (found) panelCollapseAt = Math.max(panelCollapseAt, performance.now() + 4000);
+  }
 }
 var _m4 = new THREE.Matrix4(), _up = new THREE.Vector3(0, 1, 0), _toPanel = new THREE.Vector3();
+var _gazeDir = new THREE.Vector3(), _ctrlPos = new THREE.Vector3();
+function lazyDock(obj, targetPos, targetQuat, init, fx, fz, rx, rz,
+                  fwd, side, yOff, minY){
+  _toPanel.subVectors(obj.position, _headPos);
+  var dist = Math.hypot(_toPanel.x, _toPanel.z);
+  var cosA = dist > 0.01 ? (fx*_toPanel.x + fz*_toPanel.z)/dist : 1;
+  if (!init || cosA < 0.55 || dist > 1.7 || dist < 0.35){
+    targetPos.set(_headPos.x + fx*fwd + rx*side,
+      Math.max(_headPos.y + yOff, minY),
+      _headPos.z + fz*fwd + rz*side);
+    _m4.lookAt(_headPos, targetPos, _up);
+    targetQuat.setFromRotationMatrix(_m4);
+    if (!init){
+      obj.position.copy(targetPos);
+      obj.quaternion.copy(targetQuat);
+    }
+    return true;
+  }
+  return init;
+}
+function gazeDot(obj){
+  _gazeDir.subVectors(obj.position, _headPos).normalize();
+  return _gazeDir.dot(_headDir);
+}
+function handNear(obj, radius){
+  for (var i = 0; i < xrCtrls.length; i++){
+    xrCtrls[i].getWorldPosition(_ctrlPos);
+    if (_ctrlPos.distanceTo(obj.position) < radius) return true;
+  }
+  return false;
+}
 function updatePanel(dt){
-  if (!renderer.xr.isPresenting){ panelGroup.visible = false; return; }
-  panelGroup.visible = true;
+  if (!renderer.xr.isPresenting){
+    panelGroup.visible = false;
+    menuTab.visible = false;
+    statusPill.visible = false;
+    return;
+  }
+  var now = performance.now();
   headPose();
   var fx = _headDir.x, fz = _headDir.z, fl = Math.hypot(fx, fz);
   if (fl < 0.05){ fx = 0; fz = -1; fl = 1; }
   fx /= fl; fz /= fl;
-  // lazy follow: the panel stays world-anchored (stable to point at) and
-  // only glides to a new spot below the view when the user turns or walks
-  // far enough that it would leave the lower field of view
-  _toPanel.subVectors(panelGroup.position, _headPos);
-  var dist = Math.hypot(_toPanel.x, _toPanel.z);
-  var cosA = dist > 0.01 ? (fx*_toPanel.x + fz*_toPanel.z)/dist : 1;
-  if (!panelInit || cosA < 0.82 || dist > 1.5 || dist < 0.3){
-    panelTargetPos.set(_headPos.x + fx*0.82,
-      Math.max(_headPos.y - 0.54, xrFloorY + 0.30),
-      _headPos.z + fz*0.82);
-    _m4.lookAt(_headPos, panelTargetPos, _up);
-    panelTargetQuat.setFromRotationMatrix(_m4);
-    if (!panelInit){
-      panelGroup.position.copy(panelTargetPos);
-      panelGroup.quaternion.copy(panelTargetQuat);
-      panelInit = true;
-    }
-  }
+  var rx = -fz, rz = fx;   // head right axis (horizontal)
+  // auto-collapse after use / idle (never while placing: 取消放置 lives here)
+  if (panelExpanded && hoveredAction)
+    panelCollapseAt = Math.max(panelCollapseAt, now + 2500);
+  if (panelExpanded && !placing && panelCollapseAt && now > panelCollapseAt &&
+      !hoveredAction)
+    setPanelExpanded(false);
+  // tab: lower-left periphery, world-anchored with lazy follow
+  tabInit = lazyDock(menuTab, tabTargetPos, tabTargetQuat, tabInit,
+    fx, fz, rx, rz, 0.95, -0.55, -0.45, xrFloorY + 0.35);
+  // expanded panel: docked low-left of center, angled toward the user
+  panelInit = lazyDock(panelGroup, panelTargetPos, panelTargetQuat, panelInit,
+    fx, fz, rx, rz, 0.92, -0.42, -0.30, xrFloorY + 0.42);
   var k = 1 - Math.exp(-dt*5);
+  menuTab.position.lerp(tabTargetPos, k);
+  menuTab.quaternion.slerp(tabTargetQuat, k);
   panelGroup.position.lerp(panelTargetPos, k);
   panelGroup.quaternion.slerp(panelTargetQuat, k);
+  menuTab.visible = true;
   updatePanelHover();
+  // dimming: bright when looked at / hovered / hand close, faint otherwise
+  var tabTarget = (tabHovered || panelExpanded || gazeDot(menuTab) > 0.86 ||
+                   handNear(menuTab, 0.40)) ? 1 : 0.5;
+  tabAlpha += (tabTarget - tabAlpha) * Math.min(1, dt*8);
+  menuTab.material.opacity = tabAlpha;
+  var panelTarget = 0;
+  if (panelExpanded)
+    panelTarget = (hoveredAction && hoveredAction !== 'menu') ||
+      gazeDot(panelGroup) > 0.78 || handNear(panelGroup, 0.45) ? 1 : 0.42;
+  panelAlpha += (panelTarget - panelAlpha) * Math.min(1, dt*7);
+  panelGroup.visible = panelExpanded || panelAlpha > 0.02;
+  if (panelGroup.visible){
+    panelBg.material.opacity = panelAlpha * 0.96;
+    panelButtons.forEach(function(b){ b.material.opacity = panelAlpha; });
+    var ps = 0.96 + 0.04*panelAlpha;
+    panelGroup.scale.set(ps, ps, 1);
+  }
+  // status pill: bottom of view, follows gaze direction smoothly,
+  // only while arming / turrets moving / a transient message shows
+  var txt = statusPillText(now);
+  if (txt !== pillText && now - pillDrawAt > 120){
+    pillText = txt; pillDrawAt = now;
+    if (txt) drawPill(txt);
+  }
+  pillAlpha += ((txt ? 1 : 0) - pillAlpha) * Math.min(1, dt*7);
+  statusPill.visible = pillAlpha > 0.02;
+  if (statusPill.visible){
+    statusPill.material.opacity = pillAlpha;
+    pillTargetPos.copy(_headPos).addScaledVector(_headDir, 0.98);
+    pillTargetPos.y -= 0.40;
+    _m4.lookAt(_headPos, pillTargetPos, _up);
+    pillTargetQuat.setFromRotationMatrix(_m4);
+    if (!pillInit){
+      statusPill.position.copy(pillTargetPos);
+      statusPill.quaternion.copy(pillTargetQuat);
+      pillInit = true;
+    } else {
+      var pk = 1 - Math.exp(-dt*4.5);
+      statusPill.position.lerp(pillTargetPos, pk);
+      statusPill.quaternion.slerp(pillTargetQuat, pk);
+    }
+  } else pillInit = false;
 }
 
 // ----- actions -----
@@ -6903,6 +7081,10 @@ function resetAll(){
   refreshPanel();
 }
 function doAction(action){
+  if (action === 'menu'){
+    setPanelExpanded(!panelExpanded);
+    return;
+  }
   if (action === 'place'){
     if (placing) cancelPlacement(true);
     else if (renderer.xr.isPresenting) enterPlacement();
@@ -6933,8 +7115,14 @@ function doAction(action){
     else if (fireAA('panel')) diagGesture('面板防空機槍');
   } else if (action === 'reset'){
     resetAll();
+    if (renderer.xr.isPresenting && panelExpanded)
+      panelCollapseAt = performance.now() + 1800;
     return; // resetAll already refreshed
   }
+  // panel gets out of the way shortly after use (placing keeps it open
+  // so 取消放置 stays reachable)
+  if (renderer.xr.isPresenting && panelExpanded && !placing)
+    panelCollapseAt = performance.now() + 1800;
   refreshPanel();
 }
 btnPlaceEl.addEventListener('click', function(){ doAction('place'); });
@@ -6946,7 +7134,17 @@ btnFirePortEl.addEventListener('click', function(){ doAction('firePort'); });
 btnAAEl.addEventListener('click', function(){ doAction('aa'); });
 btnResetEl.addEventListener('click', function(){ doAction('reset'); });
 refreshPanel();
-
+drawTab();
+(function(){
+  var uiEl = document.getElementById('ui');
+  var uiToggleEl = document.getElementById('uiToggle');
+  uiToggleEl.addEventListener('click', function(){
+    var collapsed = uiEl.style.display === 'none';
+    uiEl.style.display = collapsed ? '' : 'none';
+    uiToggleEl.textContent = collapsed ? '☰ 收起選單' : '☰ 選單';
+    uiToggleEl.setAttribute('aria-expanded', collapsed ? 'true' : 'false');
+  });
+})();
 
 // ----- main guns: snap-to-fire salvo (flash / smoke / recoil / shells) -----
 // Effects live in fxGroup under shipPivot (not ship), so the wireframe
@@ -7547,7 +7745,7 @@ for (var ci=0; ci<2; ci++){
       // While placing, only 取消放置 is live on the panel, so a confirm
       // pinch whose ray happens to cross another button still confirms.
       var action = panelActionAt(ctrl);
-      if (action && (!placing || action === 'place')){
+      if (action && (!placing || action === 'place' || action === 'menu')){
         uiCtrls.add(ctrl);
         doAction(action);
         return;
@@ -8014,7 +8212,7 @@ function updateGestureDiag(now, force){
   });
   var line1, line2, warn = false;
   if (!renderer.xr.isPresenting){
-    line1 = '雪風 MR v2.1｜手勢診斷：尚未進入 MR';
+    line1 = '雪風 MR v2.2｜手勢診斷：尚未進入 MR';
     line2 = '拍手海面・舉手蓄力揮下開砲・中指防空・雙手上下升降';
   } else {
     line1 = handDiagText('左手', left || handSamples[0]) + '｜' +
@@ -8029,12 +8227,12 @@ function updateGestureDiag(now, force){
     }
     line2 = ht + '｜' + gestureStatus;
   }
-  var line3 = '雪風 MR v2.1｜最近手勢：' + lastGestureText;
+  var line3 = '雪風 MR v2.2｜最近手勢：' + lastGestureText;
   if (line1 !== gestureDiag.line1 || line2 !== gestureDiag.line2 ||
       line3 !== gestureDiag.line3 || warn !== gestureDiag.warn){
     gestureDiag.line1 = line1; gestureDiag.line2 = line2;
     gestureDiag.line3 = line3; gestureDiag.warn = warn;
-    if (renderer.xr.isPresenting) drawPanelBg();
+    if (renderer.xr.isPresenting && panelExpanded) drawPanelBg();
     renderDiag();
   }
 }
@@ -8078,7 +8276,7 @@ function updateGestures(now){
     '｜' + liftDiagText;
   updateGestureDiag(now, false);
   // keep panel hint fresh while charging / turrets move (throttled by diag)
-  if (arm && now - (updateGestures._panelAt || 0) > 200){
+  if (arm && panelExpanded && now - (updateGestures._panelAt || 0) > 200){
     updateGestures._panelAt = now;
     drawPanelBg();
   }
@@ -8301,7 +8499,9 @@ function startXR(){
       sessionMode = a.mode;
       activeSession = session;
       xrFloorY = useFloor ? 0 : -1.06;
-      panelInit = false;
+      panelInit = false; tabInit = false; pillInit = false;
+      panelExpanded = false; panelAlpha = 0; pillAlpha = 0; pillText = '';
+      drawTab();
       root.position.set(0, xrFloorY + 0.78, -0.95);
       backdrop.visible = table.visible = (a.mode !== 'immersive-ar');
       scene.background = (a.mode === 'immersive-ar') ? null : new THREE.Color(0x9fc3d8);
@@ -8318,6 +8518,8 @@ function startXR(){
         if (placing) cancelPlacement(false);
         active.clear(); uiCtrls.clear();
         panelGroup.visible = false; panelInit = false;
+        menuTab.visible = false; statusPill.visible = false;
+        tabInit = false; pillInit = false; panelExpanded = false;
         xrFloorY = 0;
         backdrop.visible = table.visible = true;
         scene.background = null;
@@ -8337,8 +8539,8 @@ function startXR(){
           ? '（hand-tracking 狀態未知，面板診斷會顯示手部追蹤情形。）' : '';
         updateGestureDiag(performance.now(), true);
         setStatus((a.mode === 'immersive-ar'
-          ? 'MR 已啟動：單手捏住拖曳旋轉，雙手捏住拉開放大；單手往前揮出開砲，雙手掌心朝上停留升船、朝下停留放回海面。視野下方有浮動面板（含開砲按鈕與手勢即時診斷），可以重新定位、切換船框模式、升起船體看船底，還能展示大學作品。'
-          : '此裝置未提供透視，已用 VR 模式開啟；操作方式相同，浮動面板在視野下方。') + handNote);
+          ? 'MR 已啟動：拍手切換展示架／海面，雙手捏住拉開放大、一前一後扭轉，雙手一起往上抬高、往下放回；右手舉高停 1 秒蓄力、揮下右舷開砲，左手同理左舷，比中指防空。面板預設收起，捏左下角「☰ 選單」展開按鈕與診斷。'
+          : '此裝置未提供透視，已用 VR 模式開啟；操作方式相同，捏左下角「☰ 選單」展開面板。') + handNote);
       }, function(err){
         // Session exists but three.js could not start on it: end it
         // before retrying, or the next requestSession fails because a
