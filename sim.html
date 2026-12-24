@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>雪風控制模擬器 v3.1</title>
+<title>雪風控制模擬器 v4</title>
 <style>
   * { box-sizing: border-box; }
   html, body { margin:0; height:100%; overflow:hidden; background:#10151c;
@@ -41,7 +41,7 @@
 <canvas id="scene"></canvas>
 <canvas id="landmarks"></canvas>
 
-<div class="panel" id="title">雪風控制模擬器 v3.1
+<div class="panel" id="title">雪風控制模擬器 v4
   <small>1940 就役初期・雙手控制定義測試（電腦視訊版）</small>
 </div>
 <div class="panel" id="status">正在啟動視訊與手部追蹤…</div>
@@ -53,6 +53,7 @@
   <button id="fireStarboardBtn" class="weaponBtn">右舷開砲</button>
   <button id="firePortBtn" class="weaponBtn">左舷開砲</button>
   <button id="aaBtn" class="weaponBtn">防空機槍</button>
+  <button id="seaBtn">拍手切換海面</button>
   <button id="resetBtn">重設視角</button>
   <button id="camBtn">開啟視訊</button>
 </div>
@@ -62,6 +63,7 @@
   <b>雙手都捏合</b>：拉開靠近＝縮放、一起移動＝平面搬移、轉動兩手連線＝轉向<br>
   <b>揮手＝開砲</b>（沒捏合時快速往鏡頭推／往下揮）：<b>右手＝右舷</b>齊射、<b>左手＝左舷</b>齊射<br>
   <b>比中指＝防空機槍</b>：中指伸直、其他手指收起，停住約 0.18 秒觸發；比中指時掌心朝向鏡頭、手離鏡頭約 40–60cm<br>
+  <b>拍手＝切換海面／展示架</b>：雙掌相對、快速拍合（沒捏合時）<br>
   沒視訊時用滑鼠：拖曳＝單手；拖曳中按住 <b>Shift</b>（或右鍵拖曳）＝第二隻手
 </div>
 
@@ -1284,7 +1286,7 @@ model.add(seaGroup);
   // animated water surface with foam collar, bow wave and V wake
   var waterMat=new THREE.ShaderMaterial({
     transparent:true,
-    uniforms:{ uTime:{value:0} },
+    uniforms:{ uTime:{value:0}, uAlpha:{value:0} },
     vertexShader:[
       'uniform float uTime; varying vec2 vUv; varying float vW;',
       'void main(){ vUv=uv; vec3 p=position;',
@@ -1294,7 +1296,7 @@ model.add(seaGroup);
       '  gl_Position = projectionMatrix*modelViewMatrix*vec4(p,1.0); }'
     ].join('\n'),
     fragmentShader:[
-      'uniform float uTime; varying vec2 vUv; varying float vW;',
+      'uniform float uTime; uniform float uAlpha; varying vec2 vUv; varying float vW;',
       'float hash(vec2 p){ return fract(sin(dot(p,vec2(127.1,311.7)))*43758.5453); }',
       'float noise(vec2 p){ vec2 i=floor(p), f=fract(p); f=f*f*(3.0-2.0*f);',
       '  return mix(mix(hash(i),hash(i+vec2(1,0)),f.x),',
@@ -1328,7 +1330,7 @@ model.add(seaGroup);
       '  float edge = smoothstep(0.0,0.05,u)*smoothstep(1.0,0.95,u)',
       '             * smoothstep(0.0,0.09,v)*smoothstep(1.0,0.91,v);',
       '  col *= 0.72+0.28*edge;',
-      '  gl_FragColor = vec4(col,0.97); }'
+      '  gl_FragColor = vec4(col,0.97*uAlpha); }'
     ].join('\n')
   });
   var water=new THREE.Mesh(new THREE.PlaneGeometry(0.915,0.265,96,30),waterMat);
@@ -1352,6 +1354,99 @@ model.add(seaGroup);
 })();
 
 
+
+/* ============ 展示架（DISPLAY 模式）：拋光木座＋黃銅銘牌＋支架 ============ */
+var displayGroup = new THREE.Group();
+model.add(displayGroup);
+var displayMats = [];
+function dMat(m){ m.transparent = true; displayMats.push(m); return m; }
+(function buildDisplayStand(){
+  var polishedTex = woodTex.clone(); polishedTex.needsUpdate = true;
+  polishedTex.repeat.set(2.2, 1);
+  var polished = dMat(new THREE.MeshPhysicalMaterial({
+    map:polishedTex, roughness:0.30, metalness:0.0,
+    clearcoat:0.75, clearcoatRoughness:0.25, envMapIntensity:0.7 }));
+  var polishedDark = dMat(new THREE.MeshPhysicalMaterial({
+    color:0x5d3d22, roughness:0.38, clearcoat:0.6, clearcoatRoughness:0.3, envMapIntensity:0.6 }));
+  var felt = dMat(std({ color:0x1e3a34, roughness:1.0, metalness:0.0, envMapIntensity:0.12 }));
+  var brassMat = dMat(std({ color:0xb08d57, roughness:0.32, metalness:0.88, envMapIntensity:0.95 }));
+  var padMat = dMat(std({ color:0x2b2f33, roughness:0.9, metalness:0.1 }));
+  // 主座體（斜邊以多層收邊表現）＋底座收邊＋絨布面
+  var plinth = B(0.965,0.030,0.330,polished,0,-0.047,0); displayGroup.add(plinth);
+  var bevelTop = B(0.985,0.008,0.350,polishedDark,0,-0.034,0); displayGroup.add(bevelTop);
+  var bevelBot = B(1.000,0.010,0.360,polishedDark,0,-0.064,0); displayGroup.add(bevelBot);
+  var feltTop = B(0.920,0.004,0.292,felt,0,-0.029,0); displayGroup.add(feltTop);
+  // 黃銅銘牌（canvas 刻字）
+  var plaqueTex = makeTex(1024,160,function(x,w,h){
+    var g=x.createLinearGradient(0,0,0,h);
+    g.addColorStop(0,'#d9b878'); g.addColorStop(0.5,'#b08d57'); g.addColorStop(1,'#8f6f3e');
+    x.fillStyle=g; x.fillRect(0,0,w,h);
+    x.strokeStyle='rgba(70,50,20,0.85)'; x.lineWidth=5; x.strokeRect(14,14,w-28,h-28);
+    x.strokeStyle='rgba(255,240,200,0.5)'; x.lineWidth=2; x.strokeRect(22,22,w-44,h-44);
+    x.textAlign='center'; x.textBaseline='middle';
+    x.fillStyle='rgba(255,244,210,0.55)';
+    x.font='700 74px "Noto Serif TC","Songti TC",serif';
+    x.fillText('雪風　ユキカゼ　1940', w/2, h/2+3);
+    x.fillStyle='#4a3517';
+    x.fillText('雪風　ユキカゼ　1940', w/2, h/2);
+    [[42,42],[w-42,42],[42,h-42],[w-42,h-42]].forEach(function(pt){
+      x.beginPath(); x.arc(pt[0],pt[1],11,0,6.29);
+      x.fillStyle='#8f6f3e'; x.fill();
+      x.strokeStyle='rgba(60,42,16,0.9)'; x.lineWidth=3;
+      x.beginPath(); x.moveTo(pt[0]-8,pt[1]); x.lineTo(pt[0]+8,pt[1]); x.stroke();
+    });
+  });
+  var plaque = new THREE.Mesh(boxGeo(0.250,0.039,0.004),
+    dMat(std({ map:plaqueTex, roughness:0.34, metalness:0.65, envMapIntensity:0.9 })));
+  plaque.position.set(0,-0.047,0.168); plaque.rotation.x = -0.16;
+  plaque.castShadow = true;
+  displayGroup.add(plaque);
+  // 兩組黃銅支架（V 型托住船體）
+  [-0.195, 0.195].forEach(function(cx){
+    var cradle = new THREE.Group(); cradle.position.x = cx;
+    cradle.add(B(0.040,0.006,0.125,brassMat,0,-0.024,0));            // 底桿
+    cradle.add(B(0.052,0.004,0.052,brassMat,0,-0.0265,0));           // 底座片
+    [-1,1].forEach(function(side){
+      var post = B(0.010,0.034,0.008,brassMat,0,-0.010,side*0.030);
+      post.rotation.x = -side*0.52; cradle.add(post);                 // 斜柱
+      var pad = B(0.034,0.005,0.020,padMat,0,0.002,side*0.021);
+      pad.rotation.x = -side*0.52; cradle.add(pad);                   // 托墊
+      var foot = ball(0.005,brassMat,0,-0.021,side*0.056); cradle.add(foot);
+    });
+    cradle.add(B(0.036,0.005,0.030,padMat,0,-0.004,0));              // 龍骨墊
+    displayGroup.add(cradle);
+  });
+})();
+
+/* ============ 模式：展示架 ⇄ 海面（拍手切換） ============ */
+let seaMode = false;          // false=展示架, true=海面
+let modeMix = 0;              // 0=展示架, 1=海面（平滑過渡）
+let clapDiag = '—';
+function toggleSeaMode(){
+  seaMode = !seaMode;
+  const b = document.getElementById('seaBtn');
+  if (b) b.textContent = seaMode ? '拍手切換展示架' : '拍手切換海面';
+}
+// [clap-classifier-start]
+/* 拍手分類器：雙手中心快速接近並拍合。hist 為 {t,dist,pinch,facing} 序列。
+   條件：最新距離 <0.16（拍合）、350ms 內曾 >0.30、接近速度 >0.9 螢幕寬/秒、
+   掌心相對（facing）、過程中沒捏合。慢速靠近/單手/捏合都不觸發。 */
+function classifyClap(hist){
+  if (!hist || hist.length < 3) return false;
+  const last = hist[hist.length-1];
+  if (last.dist >= 0.16 || last.pinch || !last.facing) return false;
+  let far = null;
+  for (const h of hist){
+    if (h.pinch) return false;
+    if (last.t - h.t <= 350 && h.dist > 0.30 && (!far || h.dist > far.dist)) far = h;
+  }
+  if (!far) return false;
+  const dt = (last.t - far.t)/1000;
+  return dt > 0 && (far.dist - last.dist)/dt > 0.9;
+}
+// [clap-classifier-end]
+let clapHist = [], clapCooldownUntil = 0;
+
 /* 主炮塔轉接給開砲動畫用（沿用 VR 版 mainTurrets 註冊） */
 const turrets = mainTurrets.map(t => ({ userData:{
   face:t.dir, barrels:t.barrels, recoil:0, group:t.group,
@@ -1367,6 +1462,12 @@ const smokeTex = (()=>{ const c=document.createElement('canvas'); c.width=c.heig
 const effects = [];
 let fireCooldownUntil = 0;
 let lastWeapon = '—';
+let cameraShake = 0, shipShudder = 0;
+const flashTex = (()=>{ const c=document.createElement('canvas'); c.width=c.height=128;
+  const g=c.getContext('2d'), gr=g.createRadialGradient(64,64,2,64,64,62);
+  gr.addColorStop(0,'rgba(255,255,240,1)'); gr.addColorStop(0.25,'rgba(255,214,120,.95)');
+  gr.addColorStop(0.6,'rgba(255,130,40,.55)'); gr.addColorStop(1,'rgba(255,80,20,0)');
+  g.fillStyle=gr; g.fillRect(0,0,128,128); return new THREE.CanvasTexture(c); })();
 /* side: +1 = 右舷（船體 +Z）, -1 = 左舷（船體 -Z）。船頭朝 +X。 */
 function fire(side){
   side = side < 0 ? -1 : 1;
@@ -1376,18 +1477,35 @@ function fire(side){
   lastWeapon = side > 0 ? '右舷齊射' : '左舷齊射';
   const trainY = side > 0 ? -Math.PI/2 : Math.PI/2;   // 炮口轉向該舷
   turrets.forEach(t => t.userData.targetRotY = trainY);
+  cameraShake = Math.max(cameraShake, .55);
   turrets.forEach((t,i)=> setTimeout(()=>fireTurret(t, side), 380 + i*140));
 }
 function fireTurret(t, side){
   t.userData.recoil = 1;
   const dir = new THREE.Vector3(0, .30, side)
     .applyAxisAngle(new THREE.Vector3(0,1,0), cur.yaw).normalize();
+  shipShudder = -side;
+  cameraShake = Math.max(cameraShake, .8);
   for (const muzzleObj of t.userData.muzzleObjs){
     const muzzle = muzzleObj.getWorldPosition(new THREE.Vector3());
-    const flash = new THREE.Mesh(new THREE.SphereGeometry(.3,12,8),
-      new THREE.MeshBasicMaterial({ color:0xffc94d, transparent:true, opacity:.95 }));
-    flash.position.copy(muzzle); scene.add(flash);
-    effects.push({ obj:flash, t:0, life:.13, kind:'flash' });
+    // 分層炮口焰：白熱核心 + 外層火焰錐 + 光暈 sprite（additive）
+    const core = new THREE.Mesh(new THREE.SphereGeometry(.17,12,8),
+      new THREE.MeshBasicMaterial({ color:0xfff6d8, transparent:true, opacity:1,
+        blending:THREE.AdditiveBlending, depthWrite:false }));
+    core.position.copy(muzzle).addScaledVector(dir,.10); scene.add(core);
+    effects.push({ obj:core, t:0, life:.11, kind:'flash', baseOpacity:1, grow:2.6 });
+    const cone = new THREE.Mesh(new THREE.ConeGeometry(.34,1.05,16,1,true),
+      new THREE.MeshBasicMaterial({ color:0xff8c2e, transparent:true, opacity:.62,
+        blending:THREE.AdditiveBlending, depthWrite:false, side:THREE.DoubleSide }));
+    cone.quaternion.setFromUnitVectors(new THREE.Vector3(0,1,0), dir);
+    cone.position.copy(muzzle).addScaledVector(dir,.52); scene.add(cone);
+    effects.push({ obj:cone, t:0, life:.16, kind:'flash', baseOpacity:.62, grow:1.5 });
+    const glow = new THREE.Sprite(new THREE.SpriteMaterial({
+      map:flashTex, transparent:true, opacity:.95, depthWrite:false,
+      blending:THREE.AdditiveBlending }));
+    glow.position.copy(muzzle).addScaledVector(dir,.22);
+    glow.scale.setScalar(1.15); scene.add(glow);
+    effects.push({ obj:glow, t:0, life:.20, kind:'flash', baseOpacity:.95, grow:2.0 });
     const shell = new THREE.Mesh(new THREE.SphereGeometry(.035,8,6),
       new THREE.MeshBasicMaterial({ color:0xffe2a0 }));
     shell.position.copy(muzzle); scene.add(shell);
@@ -1395,16 +1513,19 @@ function fireTurret(t, side){
       vel:dir.clone().multiplyScalar(5).add(new THREE.Vector3(0,1.5,0)) });
   }
   const muzzle = t.userData.muzzleObj.getWorldPosition(new THREE.Vector3());
-  const light = new THREE.PointLight(0xffb45e, 30, 9); light.position.copy(muzzle); scene.add(light);
-  effects.push({ obj:light, t:0, life:.13, kind:'light' });
-  for (let i=0;i<9;i++){
+  const light = new THREE.PointLight(0xffb45e, 55, 12); light.position.copy(muzzle); scene.add(light);
+  effects.push({ obj:light, t:0, life:.18, kind:'light' });
+  for (let i=0;i<15;i++){
     const s = new THREE.Sprite(new THREE.SpriteMaterial({
-      map:smokeTex, transparent:true, opacity:.75, depthWrite:false }));
-    s.position.copy(muzzle).addScaledVector(dir, .15*i);
-    s.scale.setScalar(.22 + i*.07);
+      map:smokeTex, transparent:true, opacity:.58, depthWrite:false,
+      rotation:Math.random()*6.28 }));
+    s.position.copy(muzzle).addScaledVector(dir, .12*i)
+      .add(new THREE.Vector3((Math.random()-.5)*.14,(Math.random()-.5)*.10,(Math.random()-.5)*.14));
+    s.scale.setScalar(.26 + i*.055);
     scene.add(s);
-    effects.push({ obj:s, t:0, life:1.5+Math.random()*.6, kind:'smoke',
-      vel:dir.clone().multiplyScalar(.55).add(new THREE.Vector3(0,.35+Math.random()*.2,(Math.random()-.5)*.2)) });
+    effects.push({ obj:s, t:0, life:2.2+Math.random()*1.0, kind:'smoke', baseOpacity:.58,
+      spin:(Math.random()-.5)*.9,
+      vel:dir.clone().multiplyScalar(.38).add(new THREE.Vector3(-.07,.26+Math.random()*.16,(Math.random()-.5)*.16)) });
   }
 }
 
@@ -1441,10 +1562,14 @@ function updateEffects(dt){
     const e = effects[i]; e.t += dt;
     const k = e.t / e.life;
     if (k >= 1){ scene.remove(e.obj); effects.splice(i,1); continue; }
-    if (e.kind==='flash'){ e.obj.material.opacity = .95*(1-k); e.obj.scale.setScalar(1+k*1.6); }
-    if (e.kind==='light'){ e.obj.intensity = 30*(1-k); }
+    if (e.kind==='flash'){ e.obj.material.opacity = (e.baseOpacity??.95)*(1-k);
+      const gs = 1+k*(e.grow??1.6); if (e.obj.isSprite) e.obj.scale.setScalar(1.15*gs); else e.obj.scale.setScalar(gs); }
+    if (e.kind==='light'){ e.obj.intensity = 55*(1-k); }
     if (e.kind==='smoke'){ e.obj.position.addScaledVector(e.vel, dt);
-      e.obj.material.opacity = .75*(1-k); e.obj.scale.multiplyScalar(1+dt*.7); }
+      e.vel.multiplyScalar(1-dt*.35); e.vel.y += dt*.05;
+      e.obj.material.opacity = (e.baseOpacity??.75)*(1-k);
+      if (e.spin) e.obj.material.rotation += e.spin*dt;
+      e.obj.scale.multiplyScalar(1+dt*1.05); }
     if (e.kind==='shell'){ e.vel.y -= 6.0*dt; e.obj.position.addScaledVector(e.vel, dt);
       if (e.obj.position.y < -0.88 && e.vel.y < 0){   // 落海水花
         for (let i=0;i<6;i++){
@@ -1468,8 +1593,8 @@ function updateEffects(dt){
     while (dy >  Math.PI) dy -= Math.PI*2;
     while (dy < -Math.PI) dy += Math.PI*2;
     t.userData.group.rotation.y += dy * Math.min(1, dt*5);
-    t.userData.recoil = Math.max(0, t.userData.recoil - dt*3.2);
-    t.userData.barrels.forEach(bg => bg.position.x = bg.userData.baseX - .006 * t.userData.recoil);
+    t.userData.recoil = Math.max(0, t.userData.recoil - dt*2.1);
+    t.userData.barrels.forEach(bg => bg.position.x = bg.userData.baseX - .014 * Math.pow(t.userData.recoil,1.4));
   }
 }
 
@@ -1515,6 +1640,20 @@ function applyGestures(pointers){
       else if (now - mfHold.get(p.id) >= 180){ fireAA(); mfHold.delete(p.id); }
     } else mfHold.delete(p.id);
   }
+  // 拍手切換海面/展示架
+  const hL = pointers.find(p=>p.id==='L'), hR = pointers.find(p=>p.id==='R');
+  if (hL && hR && hL.cx != null && hR.cx != null){
+    const dist = Math.hypot(hL.cx-hR.cx, hL.cy-hR.cy);
+    const facing = (hL.palmNx*hR.palmNx < 0 && Math.abs(hL.palmNx)>.30 && Math.abs(hR.palmNx)>.30)
+                   || dist < .10;
+    clapHist.push({ t:now, dist, pinch:hL.pinch||hR.pinch, facing });
+    while (clapHist.length && now-clapHist[0].t > 400) clapHist.shift();
+    clapDiag = '距離' + dist.toFixed(2) + (facing?' 掌相對':'');
+    if (now >= clapCooldownUntil && classifyClap(clapHist)){
+      toggleSeaMode(); clapCooldownUntil = now + 1000; clapHist = [];
+      clapDiag = '拍手觸發！';
+    }
+  } else { clapHist = []; clapDiag = '需雙手'; }
   for (const p of pointers){
     if (p.pinch || p.handSize == null){ waveTrack.delete(p.id); continue; }
     const hist = waveTrack.get(p.id) || [];
@@ -1574,6 +1713,7 @@ $('modePitch').onclick = ()=>setMode('pitch');
 $('fireStarboardBtn').onclick = ()=>fire(1);
 $('firePortBtn').onclick = ()=>fire(-1);
 $('aaBtn').onclick = fireAA;
+$('seaBtn').onclick = toggleSeaMode;
 $('resetBtn').onclick = ()=>Object.assign(target, DEF);
 function showErr(msg){ const e=$('err'); e.textContent=msg; e.style.display='block'; }
 function setStatus(msg){ $('status').textContent = msg; }
@@ -1661,7 +1801,13 @@ function detectHands(){
     const middleFinger = classifyMiddleFinger(ratios);
     mfState.set(id, middleFinger);
     mfRatios.set(id, ratios);
-    hands.set(id, { id, x:(thumb.x+index.x)/2, y:(thumb.y+index.y)/2, pinch, handSize, middleFinger });
+    const palmC = { x:(wrist.x+mid.x)/2, y:(wrist.y+mid.y)/2 };
+    const va = { x:lm[5].x-lm[0].x, y:lm[5].y-lm[0].y, z:(lm[5].z||0)-(lm[0].z||0) };
+    const vb = { x:lm[17].x-lm[0].x, y:lm[17].y-lm[0].y, z:(lm[17].z||0)-(lm[0].z||0) };
+    const nx = va.y*vb.z - va.z*vb.y, ny = va.z*vb.x - va.x*vb.z, nz = va.x*vb.y - va.y*vb.x;
+    const nl = Math.hypot(nx,ny,nz) || 1;
+    hands.set(id, { id, x:(thumb.x+index.x)/2, y:(thumb.y+index.y)/2, pinch, handSize, middleFinger,
+      cx:palmC.x, cy:palmC.y, palmNx:nx/nl });
     lmCtx.strokeStyle = pinch ? 'rgba(255,180,80,.95)' : 'rgba(140,220,255,.8)';
     lmCtx.lineWidth = 2.5; lmCtx.beginPath();
     for (const [a,b] of CONNECTIONS){
@@ -1709,10 +1855,35 @@ function loop(now){
   root.rotation.y = cur.yaw;
   root.position.set(cur.x, -0.95, cur.z);
   root.scale.setScalar(cur.scale);
-  ship.position.y = SHIP_BASE_Y + cur.lift / MODEL_SCALE;
-  ship.rotation.z = cur.pitch;
-  if (seaGroup.userData.waterMat)
-    seaGroup.userData.waterMat.uniforms.uTime.value = now/1000;
+  // 展示架 ⇄ 海面過渡
+  modeMix += ((seaMode?1:0) - modeMix) * Math.min(1, dt*2.4);
+  if (Math.abs(modeMix-(seaMode?1:0)) < .002) modeMix = seaMode?1:0;
+  displayGroup.visible = modeMix < .98;
+  if (displayGroup.visible){
+    for (const m of displayMats) m.opacity = 1-modeMix;
+    displayGroup.scale.set(1-.05*modeMix, 1-.30*modeMix, 1-.05*modeMix);
+    displayGroup.position.y = -.022*modeMix;
+  }
+  seaGroup.visible = modeMix > .02;
+  if (seaGroup.visible){
+    seaGroup.scale.set(.94+.06*modeMix, .55+.45*modeMix, .94+.06*modeMix);
+    seaGroup.position.y = -(1-modeMix)*.025;
+  }
+  const tSec = now/1000;
+  const bob = modeMix * Math.sin(tSec*1.35) * .0038;
+  ship.position.y = SHIP_BASE_Y + cur.lift / MODEL_SCALE + (1-modeMix)*.040 + bob;
+  ship.rotation.z = cur.pitch + modeMix * Math.sin(tSec*0.9+1.2) * .008;
+  shipShudder *= Math.pow(.02, dt);
+  ship.rotation.x = modeMix * Math.sin(tSec*1.1) * .011 + shipShudder*.010;
+  ship.position.z = shipShudder * .004;
+  if (seaGroup.userData.waterMat){
+    seaGroup.userData.waterMat.uniforms.uTime.value = tSec;
+    seaGroup.userData.waterMat.uniforms.uAlpha.value = modeMix;
+  }
+  cameraShake *= Math.pow(.001, dt);
+  camera.position.x = (Math.random()-.5)*.055*cameraShake;
+  camera.position.y = 2.4 + (Math.random()-.5)*.045*cameraShake;
+  camera.lookAt(0,-0.1,0);
   updateEffects(dt);
   renderer.render(scene, camera);
 
@@ -1727,6 +1898,7 @@ function loop(now){
       '｜位置 X ' + cur.x.toFixed(2) + ' Z ' + cur.z.toFixed(2) +
       '｜中指偵測 L:' + (hands.has('L') ? (mfState.get('L')?'是':'否') : '—') +
       ' R:' + (hands.has('R') ? (mfState.get('R')?'是':'否') : '—') +
+      '｜模式：' + (seaMode?'海面':'展示架') + '｜拍手 ' + clapDiag +
       '｜武器：' + lastWeapon +
       '｜' + ratioText('L','左手') + '｜' + ratioText('R','右手');
   }
